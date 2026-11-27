@@ -1,0 +1,87 @@
+{
+  "guardrail": "Give an objective description of structure, data and typical interpretations. Do not give personalized trade advice or price predictions. Say clearly when data is missing, stale or unofficial.",
+  "routines": [
+    {
+      "id": "premarket",
+      "n": 1,
+      "title": "Pre-Market Routine & Checklist",
+      "when": "Start of the trading day",
+      "skills": ["trader-scanner", "trader-news", "trader-analyst", "trader-pelosi", "trader-budget", "trader-risk", "trader-alerts"],
+      "fields": [
+        { "key": "instruments", "label": "Instruments / watchlist", "placeholder": "ES=F, NQ=F, CL=F, TSLA", "default": "ES=F, NQ=F, SPY" },
+        { "key": "account", "label": "Account size ($)", "placeholder": "5000", "default": "5000" },
+        { "key": "maxloss", "label": "Max loss per trade ($)", "placeholder": "50", "default": "50" },
+        { "key": "mood", "label": "Mental state today (1-10, notes)", "placeholder": "7, slept well", "default": "" }
+      ],
+      "variations": {
+        "standard": "Build my comprehensive pre-market checklist for today for {{instruments}}. Cover: (1) technical review of key levels — run /trader-scanner daily and pull the prior session high/low/close and overnight range from chart data; (2) today's economic calendar events — use web search for today's high-impact US releases with times in ET; (3) overnight session summary — what moved globally overnight and why; (4) sector rotation analysis — compare sector ETF moves (XLK, XLF, XLE, XLV, XLY, XLI, XLU) over 1d and 5d; (5) mental readiness — my self-report is: {{mood}}. Then run /trader-news for the watchlist, set risk parameters for a ${{account}} account with ${{maxloss}} max loss per trade via /trader-budget and /trader-risk config, and arm opening-bell alerts with /trader-alerts. Write the finished checklist to trader/journal/{{date}}-premarket.md as a markdown checklist.",
+        "beginner": "Create a simple 10-item pre-market checklist for someone new to day trading {{instruments}}. Fill in each item with today's real data where a skill can fetch it (/trader-scanner daily, /trader-news, today's economic calendar via web search). Keep it plain-English. Account ${{account}}, max loss ${{maxloss}} per trade. Write it to trader/journal/{{date}}-premarket.md.",
+        "advanced": "Design and run a pre-market routine for {{instruments}} that incorporates intermarket analysis (bonds/10y yield, DXY, crude, gold, VIX vs equity index futures) and global overnight developments (Asia and Europe sessions, major headlines). Use web search for overnight news and today's calendar, /trader-scanner daily for setups, /trader-news for the watchlist, /trader-pelosi and /trader-analyst only if relevant to the watchlist. Finish with risk parameters for ${{account}} / ${{maxloss}} and write the routine plus results to trader/journal/{{date}}-premarket.md."
+      }
+    },
+    {
+      "id": "chart",
+      "n": 2,
+      "title": "Technical Chart Analysis",
+      "when": "A second set of eyes on a setup",
+      "skills": ["trader-scanner", "trader-entry", "trader-exit", "trader-timemachine"],
+      "fields": [
+        { "key": "symbol", "label": "Symbol", "placeholder": "ES=F or TSLA", "default": "ES=F" },
+        { "key": "timeframe", "label": "Timeframe", "placeholder": "4h, 1h, 5m", "default": "1h" },
+        { "key": "observation", "label": "What you see", "placeholder": "Double top at 4200, lower volume on 2nd peak, 50MA at 4150", "default": "" }
+      ],
+      "variations": {
+        "standard": "I'm looking at the {{symbol}} {{timeframe}} chart. My observation: {{observation}}. Fetch the actual recent bars yourself (Yahoo chart data via the trader skill tools or web fetch) and summarize the key support and resistance levels, recent price-action structure, and potential consolidation zones. Then answer: what additional timeframes would help confirm this analysis, and what volume characteristics typically accompany this type of pattern? If a defined setup exists, run /trader-entry check and /trader-exit plan, and /trader-timemachine run for the honest odds. Objective description only, not trade advice.",
+        "pattern": "Help me identify the chart pattern on {{symbol}} {{timeframe}} and its typical characteristics. My observation: {{observation}}. Verify against real bars you fetch, name the pattern (or say none is clear), list its textbook traits and where this instance does and does not match.",
+        "levels": "Based on recent price action on {{symbol}} ({{timeframe}}), what levels appear most significant for support and resistance? Fetch real bars, use prior highs/lows, high-volume nodes, round numbers and moving averages, and rank the levels with the evidence for each. Context from me: {{observation}}"
+      }
+    },
+    {
+      "id": "orderflow",
+      "n": 3,
+      "title": "Order Flow / DOM Interpretation",
+      "when": "Understanding behavior beyond price",
+      "skills": ["trader-entry", "trader-scanner"],
+      "fields": [
+        { "key": "symbol", "label": "Instrument", "placeholder": "CL=F", "default": "CL=F" },
+        { "key": "dom", "label": "DOM / time & sales observation", "placeholder": "500+ contracts stacked at 75.50, lighter liquidity above; 50-100 lot prints hitting the bid", "default": "" }
+      ],
+      "variations": {
+        "standard": "I'm watching the DOM for {{symbol}}. Observation: {{dom}}. Help me interpret what this order flow might indicate about current market interest and potential short-term liquidity dynamics. Note: no tool here has live DOM data — use my description, plus recent 1m/5m bars you fetch for context. Explain spoofing/iceberg/absorption caveats and when DOM reading is misleading (low volume, algo-dominated flow). No directional forecast.",
+        "imbalance": "What does this DOM imbalance on {{symbol}} typically suggest about near-term price movement? Observation: {{dom}}. Describe the typical interpretations and how often they fail, without a forecast.",
+        "context": "How might this order flow on {{symbol}} relate to the overall market structure? Observation: {{dom}}. Fetch recent bars, locate the price relative to the session range, prior day levels and VWAP-like reference, then relate the flow to that structure."
+      }
+    },
+    {
+      "id": "macro",
+      "n": 4,
+      "title": "Interpreting Macroeconomic News",
+      "when": "A major release just hit",
+      "skills": ["trader-news", "trader-analyst"],
+      "fields": [
+        { "key": "release", "label": "Release & numbers", "placeholder": "NFP 250K vs 200K expected, unemployment 3.8%", "default": "" },
+        { "key": "sector", "label": "Sector focus (optional)", "placeholder": "energy / tech / financials", "default": "" }
+      ],
+      "variations": {
+        "standard": "Economic release: {{release}}. If I left the numbers blank, look up the most recent major US release via web search. Verify the actual vs consensus figures from a reliable source, summarize the main points, and explain how traders typically interpret this data's potential impact on interest-rate expectations and equity index futures (ES, NQ), Treasuries and the dollar. Run /trader-news on SPY QQQ TLT for the live reaction.",
+        "sector": "Economic release: {{release}}. How might this data specifically affect {{sector}} futures and stocks? Verify the numbers via web search, then explain the typical transmission channels and check the sector ETFs' reaction with /trader-news.",
+        "timeline": "Economic release: {{release}}. What's the typical market reaction timeline to this type of economic surprise (first minutes, first hour, rest of session, following days)? Verify numbers via web search and compare with how the market has actually moved so far today."
+      }
+    },
+    {
+      "id": "journal",
+      "n": 5,
+      "title": "Trading Journal Reflection",
+      "when": "After the close",
+      "skills": ["trader-risk", "trader-broker", "trader-budget"],
+      "fields": [
+        { "key": "summary", "label": "Today's trades & feelings", "placeholder": "3 ES trades, +12, +8, -6 ticks. Cut 2nd winner early on a minor pullback. Rushed entry #3 after missing setup.", "default": "" }
+      ],
+      "variations": {
+        "standard": "Here's my trading summary from today: {{summary}}. Also read trader/state/ (broker log, risk checks) and trader/journal/ for today's recorded trades and plans. Help me reflect on what went well, what I might improve, and what behavioral patterns I should be more aware of. Then: what questions should I ask myself about each trade, and how can I better prepare for similar conditions? Append the reflection to trader/journal/{{date}}-journal.md.",
+        "pattern": "Here's my trading summary from today: {{summary}}. Read every file in trader/journal/ and trader/state/. What recurring themes do you notice in my trading mistakes across sessions? Cite the dates. Append findings to trader/journal/{{date}}-journal.md.",
+        "process": "Here's my trading summary from today: {{summary}}. Based on this session and trader/state/ logs, what specific adjustments should I consider for tomorrow? Turn them into concrete rule changes (e.g. trader-risk limits) and list them; do not change config files without my yes. Append to trader/journal/{{date}}-journal.md."
+      }
+    }
+  ]
+}

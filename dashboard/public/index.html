@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>OpenTraderDaily</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2311161d'/%3E%3Cpath d='M6 22l6-7 5 4 9-11' fill='none' stroke='%23f5a524' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#console-goal">Skip to the master brain console</a>
+
+  <header class="topbar" role="banner">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7"/><path d="M6 22l6-7 5 4 9-11"/></svg>
+      <div>
+        <h1>OpenTraderDaily</h1>
+        <p class="brand-sub">Agent desk · Claude is the master brain</p>
+      </div>
+    </div>
+    <div class="topbar-stats">
+      <div class="stat" id="clock-block">
+        <span class="stat-label">New York</span>
+        <span class="stat-value mono" id="ny-clock">--:--:--</span>
+      </div>
+      <div class="stat">
+        <span class="stat-label">Market</span>
+        <span class="session" id="session"><span class="dot" aria-hidden="true"></span><span id="session-label">…</span></span>
+        <span class="stat-hint" id="session-hint"></span>
+      </div>
+      <div class="stat">
+        <span class="stat-label">Server</span>
+        <span class="health" id="health"><span class="dot" aria-hidden="true"></span><span id="health-label">checking…</span></span>
+      </div>
+      <div class="stat">
+        <span class="stat-label">Runs</span>
+        <span class="stat-value mono"><span id="count-running">0</span> running · <span id="count-queued">0</span> queued</span>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="tabs" id="tabs" role="tablist" aria-label="Dashboard sections">
+      <button type="button" role="tab" id="tab-desk" aria-controls="panel-desk" aria-selected="true">Desk</button>
+      <button type="button" role="tab" id="tab-paper" aria-controls="panel-paper" aria-selected="false" tabindex="-1">Paper Desk <span class="tab-dot" id="tab-paper-dot" aria-hidden="true"></span></button>
+      <button type="button" role="tab" id="tab-usage" aria-controls="panel-usage" aria-selected="false" tabindex="-1">Usage</button>
+    </div>
+
+    <div class="tabpanel" id="panel-desk" role="tabpanel" aria-labelledby="tab-desk">
+    <!-- 1. Agent map -->
+    <section class="panel" id="agents-panel" aria-labelledby="agents-h">
+      <div class="panel-head">
+        <h2 id="agents-h">Agent map</h2>
+        <p class="panel-sub">Eleven skills. Click a node for its tools and a custom prompt.</p>
+        <div class="legend-inline" aria-hidden="true">
+          <span><i class="st st-idle"></i>idle</span>
+          <span><i class="st st-running"></i>running</span>
+          <span><i class="st st-recent"></i>just ran</span>
+        </div>
+      </div>
+      <div class="map" id="agent-map">
+        <div class="map-brain">
+          <span class="brain-badge">Claude</span>
+          <span>Master brain: plans the work, dispatches skills in parallel, merges results. Uses your Claude Code login and the desk guidelines.</span>
+        </div>
+        <div class="lanes-top">
+          <div class="lane lane-intel">
+            <span class="lane-label">Scheduled intel</span>
+            <div class="lane-nodes" id="lane-intel"></div>
+            <span class="lane-note">feeds the scanner and watchlist</span>
+          </div>
+          <div class="lane lane-watch">
+            <span class="lane-note lane-note-watch">rings on stop, target and flat-by</span>
+            <div class="lane-nodes" id="lane-watch"></div>
+            <span class="lane-label">Watches the open trade</span>
+          </div>
+        </div>
+        <div class="lane lane-chain">
+          <span class="lane-label">Trade pipeline</span>
+          <ol class="chain" id="lane-chain"></ol>
+        </div>
+      </div>
+      <div class="node-detail" id="node-detail" hidden></div>
+    </section>
+
+    <div class="split">
+      <!-- 3. Master brain console -->
+      <section class="panel" id="console-panel" aria-labelledby="console-h">
+        <div class="panel-head">
+          <h2 id="console-h">Master brain console</h2>
+          <p class="panel-sub">Give Claude a goal. It orchestrates the skills with sub-agents, web and MCP.</p>
+        </div>
+        <form class="goal" id="goal-form" autocomplete="off">
+          <label for="console-goal" class="goal-label">Give the desk a goal</label>
+          <textarea id="console-goal" rows="3" placeholder="e.g. Scan for opening-range breakouts, plan the best one, run the time machine and size it for a $5,000 account"></textarea>
+          <div class="goal-row">
+            <fieldset class="seg" aria-label="Mode">
+              <legend class="sr-only">Mode</legend>
+              <input type="radio" name="mode" id="mode-orch" value="orchestrate" checked>
+              <label for="mode-orch" title="Claude plans and dispatches sub-agents per skill">Orchestrate</label>
+              <input type="radio" name="mode" id="mode-free" value="free">
+              <label for="mode-free" title="Prompt goes to Claude as-is">Free</label>
+            </fieldset>
+            <span class="kbd-hint">Ctrl + Enter to send</span>
+            <button type="submit" class="btn btn-primary" id="goal-send">Send to Claude</button>
+          </div>
+        </form>
+
+        <div class="console-body">
+          <nav class="runs" aria-labelledby="runs-h">
+            <h3 id="runs-h" class="sub-h">Runs</h3>
+            <ul class="runs-list" id="runs-list"></ul>
+          </nav>
+          <div class="run-view" id="run-view">
+            <div class="run-head" id="run-head">
+              <div class="run-title-wrap">
+                <h3 class="run-title" id="run-title">No run selected</h3>
+                <div class="run-meta" id="run-meta"></div>
+              </div>
+              <button type="button" class="btn btn-danger" id="run-stop" hidden>Stop</button>
+            </div>
+            <div class="stream" id="stream" role="log" aria-live="polite" aria-relevant="additions" aria-label="Run output" tabindex="0">
+              <p class="empty">Start a run from a node, a routine or the goal box. Its live output streams here.</p>
+            </div>
+            <form class="reply" id="reply-form" hidden autocomplete="off">
+              <label for="reply-input" class="sr-only">Reply to this run</label>
+              <input id="reply-input" type="text" placeholder="Reply to continue this session…">
+              <button type="submit" class="btn">Reply</button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Routines -->
+      <section class="panel" id="routines-panel" aria-labelledby="routines-h">
+        <div class="panel-head">
+          <h2 id="routines-h">Routines</h2>
+          <p class="panel-sub">Five desk routines. Fill the blanks, pick a variation, run.</p>
+        </div>
+        <ol class="routine-list" id="routine-list"></ol>
+        <div class="routine-detail" id="routine-detail"></div>
+      </section>
+    </div>
+
+    <!-- 5. Desk data -->
+    <section class="panel" id="desk-panel" aria-labelledby="desk-h">
+      <div class="panel-head">
+        <h2 id="desk-h">Desk data</h2>
+        <p class="panel-sub" id="desk-sub">What the skills wrote to <code>trader/</code>.</p>
+        <button type="button" class="btn btn-ghost" id="desk-refresh">Refresh</button>
+      </div>
+      <div class="desk" id="desk"></div>
+    </section>
+    </div>
+
+    <!-- Paper Desk -->
+    <div class="tabpanel" id="panel-paper" role="tabpanel" aria-labelledby="tab-paper" hidden>
+      <section class="panel" aria-labelledby="paper-h">
+        <div class="panel-head">
+          <h2 id="paper-h">Paper Desk</h2>
+          <p class="panel-sub" id="paper-sub">Simulated cash account. Fills at delayed Yahoo prices plus slippage — no broker, no real money.</p>
+          <span class="mkt" id="paper-market" data-s="closed"><span class="dot" aria-hidden="true"></span><span id="paper-market-label">Market …</span></span>
+          <button type="button" class="btn btn-ghost btn-sm" id="paper-refresh">Refresh</button>
+        </div>
+        <div class="tiles" id="paper-tiles"></div>
+        <div class="today" id="paper-today"></div>
+      </section>
+      <div class="split">
+        <div class="col">
+          <section class="panel" aria-labelledby="equity-h">
+            <div class="panel-head"><h2 id="equity-h">Equity curve</h2><p class="panel-sub" id="equity-sub"></p></div>
+            <div id="paper-equity"></div>
+          </section>
+          <section class="panel" aria-labelledby="pos-h">
+            <div class="panel-head"><h2 id="pos-h">Open positions</h2><p class="panel-sub" id="pos-sub"></p></div>
+            <div id="paper-positions"></div>
+          </section>
+          <section class="panel" aria-labelledby="trades-h">
+            <div class="panel-head"><h2 id="trades-h">Trade log</h2><p class="panel-sub" id="trades-sub"></p></div>
+            <div id="paper-trades"></div>
+          </section>
+        </div>
+        <div class="col">
+          <section class="panel bot" id="bot-panel" aria-labelledby="bot-h">
+            <div class="panel-head">
+              <h2 id="bot-h">TradingBot</h2>
+              <p class="panel-sub bot-label">TradingBot — Hermes Agent · local model · $0 API cost</p>
+            </div>
+            <div id="bot-body"></div>
+            <div class="bot-run">
+              <div class="bot-run-head" id="bot-run-head"></div>
+              <div class="stream stream-sm" id="bot-stream" role="log" aria-live="polite" aria-relevant="additions" aria-label="Latest TradingBot cycle output" tabindex="0">
+                <p class="empty">No TradingBot cycles yet.</p>
+              </div>
+            </div>
+          </section>
+          <section class="panel" aria-labelledby="rules-h">
+            <div class="panel-head"><h2 id="rules-h">Rules</h2><p class="panel-sub">Checked in code on every order — the bot cannot loosen them.</p></div>
+            <div id="paper-rules"></div>
+          </section>
+          <section class="panel" aria-labelledby="init-h">
+            <div class="panel-head"><h2 id="init-h">Account</h2></div>
+            <div id="paper-init"></div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <!-- Usage -->
+    <div class="tabpanel" id="panel-usage" role="tabpanel" aria-labelledby="tab-usage" hidden>
+      <section class="panel" aria-labelledby="usage-h">
+        <div class="panel-head">
+          <h2 id="usage-h">Usage</h2>
+          <p class="panel-sub" id="usage-sub">Claude Code spend and tokens from saved runs. TradingBot runs locally — $0 API cost.</p>
+          <button type="button" class="btn btn-ghost btn-sm" id="usage-refresh">Refresh</button>
+        </div>
+        <div class="tiles" id="usage-tiles"></div>
+      </section>
+      <div class="split split-even">
+        <section class="panel" aria-labelledby="ucost-h">
+          <div class="panel-head"><h2 id="ucost-h">Claude cost per day</h2><p class="panel-sub" id="ucost-sub"></p></div>
+          <div id="usage-cost"></div>
+        </section>
+        <section class="panel" aria-labelledby="utok-h">
+          <div class="panel-head"><h2 id="utok-h">Tokens by engine</h2><p class="panel-sub" id="utok-sub"></p></div>
+          <div id="usage-tokens"></div>
+        </section>
+      </div>
+      <section class="panel" aria-labelledby="ukind-h">
+        <div class="panel-head"><h2 id="ukind-h">By kind</h2><p class="panel-sub">Every saved run, grouped by what started it.</p></div>
+        <div id="usage-kinds"></div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="disclaimer" role="contentinfo">
+    <strong>Not financial advice</strong> · Paper trading by default · Orders need your typed <em>yes</em> in Claude Code — this dashboard never places orders.
+  </footer>
+
+  <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+  <div class="toasts" id="toasts" role="status" aria-live="assertive"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+# runtime data (personal trading data, agent transcripts)
+trader/
+dashboard/runs/
+dashboard/config.json
+.claude/settings.local.json
+node_modules/
+__pycache__/
+*.pyc
+.env
+graphify-out/cache/
+.playwright-mcp/
