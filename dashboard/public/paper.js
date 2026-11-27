@@ -2,7 +2,7 @@
 // Data via /api/paper and /api/tradingbot; live refresh from /api/events (paper, tradingbot, run).
 import {
   h, s, $, clear, FINAL, TZ, fmtNum, fmtMoney, fmtCompact, fmtAgo, api, toast, showTip, hideTip, tipOn,
-  dataTable, levelOf, meter, signedMoney, signedPct, pnl, fmtET, fmtWhenET, fmtIn, widthOf, niceStepFn,
+  dataTable, levelOf, meter, signedMoney, signedPct, pnl, fmtET, fmtETRange, fmtWhenET, fmtIn, widthOf, niceStepFn,
 } from './lib.js';
 import { createStreamView, engineBadge, tokTotal, tokDetail } from './stream.js';
 import { onTab, currentTab } from './tabs.js';
@@ -124,7 +124,7 @@ function renderTiles() {
   const st = P.paper.status, a = st.account;
   const start = +a.start_balance || 500;
   const eq = +a.equity, total = eq - start, totalPct = start ? total / start * 100 : null;
-  const max = st.rules?.max_open_positions ?? 5;
+  const max = st.rules?.max_open_positions ?? 10;
   $('paper-sub').textContent = `Started ${a.created ? fmtWhenET(a.created) : ''} with ${fmtMoney(start)} · simulated fills at delayed prices plus slippage.`;
   box.append(
     tile('Equity', fmtMoney(eq), h('span', null, pnl(total), ` vs ${fmtMoney(start)} start`)),
@@ -258,9 +258,20 @@ function renderEquity() {
 
 // ---- positions
 const TYPE_LABEL = { stock: 'STOCK', crypto: 'CRYPTO', option: 'OPTION', etf: 'ETF' };
+// long/short: missing side = long. Trades carry the fill action in `side` (buy/sell/short/cover) and the
+// position direction in `position_side`/`pos_side` — or `side` itself when it is long/short.
+const dirOf = (x) => {
+  const d = String(x?.position_side ?? x?.pos_side ?? x?.direction ?? (/^(long|short)$/i.test(x?.side || '') ? x.side : '') ?? '').toLowerCase();
+  if (d === 'short' || d === 'long') return d;
+  return x?.short === true || /^(short|cover)$/i.test(x?.side || '') || /^(short|cover)$/i.test(x?.action || '') ? 'short' : 'long';
+};
+function dirBadge(x) {
+  const d = dirOf(x);
+  return h('span', { class: 'dir-badge', dataset: { d }, title: d === 'short' ? 'Short: profits when the price falls; stop sits above entry' : 'Long: profits when the price rises', text: d === 'short' ? '▼ SHORT' : '▲ LONG' });
+}
 function riskCell(p, limit) {
   let r = pct(p.risk_to_stop_pct);
-  if (r == null && isFinite(+p.last) && isFinite(+p.stop) && +p.last > 0) r = Math.max(0, (+p.last - +p.stop) / +p.last * 100);
+  if (r == null && isFinite(+p.last) && isFinite(+p.stop) && +p.last > 0) r = Math.max(0, (dirOf(p) === 'short' ? (+p.stop - +p.last) : (+p.last - +p.stop)) / +p.last * 100);
   if (r == null) return '—';
   const lv = r >= limit ? 'bad' : r >= 10 ? 'warn' : 'ok';
   return meter(r / limit, lv, `${r.toFixed(1)}%`, `Risk to stop ${r.toFixed(1)}% of the ${limit}% per-trade limit`);
@@ -276,6 +287,7 @@ function renderPositions() {
   const px = (v, p) => v == null ? null : fmtNum(v, p.type === 'crypto' && +v > 1000 ? 2 : (+v < 1 ? 4 : 2));
   box.append(dataTable([
     { label: 'Symbol', cls: 'sym', get: (p) => p.symbol },
+    { label: 'Side', get: (p) => dirBadge(p) },
     { label: 'Type', get: (p) => h('span', { class: 'type-chip', dataset: { t: p.type }, text: TYPE_LABEL[p.type] || String(p.type || '—').toUpperCase() }) },
     { label: 'Strategy', get: (p) => p.strategy },
     { label: 'Qty', num: true, get: (p) => p.type === 'option' ? `${p.qty} ct` : fmtNum(p.qty, Number.isInteger(+p.qty) ? 0 : Math.min(6, String(p.qty).split('.')[1]?.length || 2)) },
@@ -300,8 +312,9 @@ function renderTrades() {
   sub.textContent = tr.length ? `${tr.length} fills · ${closed.length} closed · ${wins} won${gaps ? ` · ${gaps} gap fill${gaps === 1 ? '' : 's'}` : ''}` : '';
   if (!tr.length) { box.append(h('p', { class: 'empty', text: 'No fills yet.' })); return; }
   box.append(dataTable([
-    { label: 'Time (ET)', get: (t) => h('span', { class: 'mono nowrap', title: fmtWhenET(t.t), text: shortWhen(t.t) }) },
-    { label: 'Side', get: (t) => h('span', { class: 'side', dataset: { s: t.side }, text: String(t.side || '').toUpperCase() }) },
+    { label: 'Time (PT)', get: (t) => h('span', { class: 'mono nowrap', title: fmtWhenET(t.t), text: shortWhen(t.t) }) },
+    { label: 'Fill', get: (t) => { const a = String(t.action || (/^long$/i.test(t.side || '') ? '' : t.side) || '').toLowerCase(); return h('span', { class: 'side', dataset: { s: a === 'cover' ? 'buy' : a === 'short' ? 'sell' : a }, text: a.toUpperCase() || '—' }); } },
+    { label: 'Side', get: (t) => dirBadge(t) },
     { label: 'Symbol', cls: 'sym', get: (t) => t.symbol },
     { label: 'Type', get: (t) => h('span', { class: 'type-chip', dataset: { t: t.type }, text: TYPE_LABEL[t.type] || String(t.type || '—').toUpperCase() }) },
     { label: 'Qty', num: true, get: (t) => t.type === 'option' ? `${t.qty} ct` : fmtNum(t.qty, Number.isInteger(+t.qty) ? 0 : 4) },
@@ -337,9 +350,11 @@ function renderRules() {
     ['', `Daily loss limit −${Math.abs(R.daily_loss_limit_pct ?? 10)}% halts new entries for the day`],
     ['key', (() => { const hi = haltInfo(); const start = hi ? hi.start : 500; const lvl = hi ? hi.level : start * 0.9; return `Account halts at −${hi ? hi.limitPct.toFixed(0) : 10}% from start (equity ≤ ${fmtMoney(lvl)}) — all trading stops until you reset`; })()],
     ['', `Stops move to breakeven at ${fmtET(R.profit_protect_et || '15:45')} if a position is green`],
-    ['', 'Day trades are flattened at 3:55 PM ET; options expire flat'],
-    ['', `Max ${R.max_position_pct ?? 50}% of equity per position · max ${R.max_open_positions ?? 5} open · ${R.cash_only === false ? 'margin allowed' : 'cash only, no shorting'}`],
-    ['', 'Stocks and options fill only in the regular session; crypto trades 24/7'],
+    ['', `Day trades are flattened at ${fmtET('15:55')}; options expire flat`],
+    ['', `Max ${R.max_position_pct ?? 50}% of equity per position · max ${R.max_open_positions ?? 10} open · ${R.cash_only === false ? 'margin allowed' : 'cash only, no margin'}`],
+    ['', `Shorts: stocks/ETFs only, very-high-confidence sim gate, max ${R.max_short_positions ?? 2}, ≤${R.max_short_position_pct ?? 20}% each, stop ≤${R.max_loss_pct_per_trade ?? 15}% above entry, regular session only`],
+    ['', `Stocks and options fill in the regular session (${fmtETRange('09:30', '16:00')}); crypto trades 24/7`],
+    ['', `Extended hours for stocks/ETFs: pre-market ${fmtETRange('04:00', '09:30')}, after-hours ${fmtETRange('16:00', '20:00')} — no options`],
   ];
   box.append(h('ul', { class: 'rules' }, items.map(([k, t]) => h('li', { class: k ? 'rule-key' : null }, h('span', { class: 'lv-icon', 'aria-hidden': 'true', text: '✓' }), t))));
 }
@@ -461,7 +476,7 @@ function renderBot() {
     h('div', { class: 'bot-top' },
       h('div', { class: 'bot-switch' }, sw, h('p', { class: 'hint', id: 'bot-switch-desc', text: swDesc })),
       h('div', { class: 'bot-health', 'aria-label': 'Local engine health' },
-        healthRow(hermesOk, hermesOk ? `Hermes ${b.hermes.version || ''}`.trim() : 'Hermes not installed', b.hermes?.version || null),
+        healthRow(hermesOk, hermesOk ? `${String(b.hermes.version || 'Hermes').startsWith('Hermes') ? '' : 'Hermes '}${b.hermes.version || ''}`.trim() : 'Hermes not installed', b.hermes?.version || null),
         healthRow(ollamaUp, ollamaUp ? `Ollama · ${models.length} model${models.length === 1 ? '' : 's'}` : 'Ollama down'))),
     notices,
     h('div', { class: 'bot-controls' },

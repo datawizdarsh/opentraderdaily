@@ -8,6 +8,8 @@ Standard library only. Nothing here ever touches a real brokerage.
     python3 paper.py buy SYM (--dollars D | --qty Q) --stop P [--target P]
                      --strategy day|swing|options|crypto --reason "text" [--json]
     python3 paper.py sell SYM [--qty Q] --reason "text" [--json]
+    python3 paper.py short SYM (--dollars D | --qty Q) --stop P [--target P] --strategy day|swing --reason "text"
+    python3 paper.py cover SYM [--qty Q] --reason "text"
     python3 paper.py modify SYM [--stop P] [--target P] [--json]
     python3 paper.py monitor [--json]
     python3 paper.py status [--refresh] [--json]
@@ -17,6 +19,7 @@ Standard library only. Nothing here ever touches a real brokerage.
 THE RULE (code-enforced, cannot be switched off): a buy is REJECTED unless it has
 a stop, and the stop is no more than 15% below the actual fill price (after
 slippage; for options, 15% of the premium). `modify` can only raise a stop.
+Shorts mirror it: stop ABOVE the fill, at most 15% above; `modify` only lowers it.
 
 Exit codes: 0 ok, 2 rejected / validation, 1 error.
 
@@ -49,10 +52,13 @@ DEFAULT_RULES = {
     "quota_cutoff_et": "14:00",       # after this, an unmet quota is "due"
     "daily_loss_limit_pct": 10,       # day P&L at or below -10% blocks new buys (sells never blocked)
     "profit_protect_et": "15:45",     # after this, a green day raises winners' stops to breakeven
+    "profit_protect_min_pct": 0.5,    # ...only if day P&L >= this % of equity (crypto excluded: no session end)
     "max_account_loss_pct": 10,
-    "extended_hours": True,           # stocks/ETFs may fill pre (04:00-09:30) and post (16:00-20:00) ET       # equity <= start x (1 - 10%) HALTS all buys until a human resets
+    "extended_hours": True,
+    "max_short_positions": 2,         # shorts: stocks/ETFs only, regular session only, 100% cash collateral
+    "max_short_position_pct": 20,     # one short's collateral <= 20% of equity           # stocks/ETFs may fill pre (04:00-09:30) and post (16:00-20:00) ET       # equity <= start x (1 - 10%) HALTS all buys until a human resets
 }
-SETTABLE_RULES = {"max_account_loss_pct": (1, 50)}   # `rules --set` (humans only)
+SETTABLE_RULES = {"max_account_loss_pct": (1, 50), "max_open_positions": (1, 10)}   # `rules --set` (humans only)
 SLIPPAGE = {"stock": 0.0005, "crypto": 0.001, "option": 0.01}
 EXT_SLIPPAGE = 0.0025                # stocks in pre/post sessions
 MULTIPLIER = {"stock": 1, "crypto": 1, "option": 100}
@@ -597,8 +603,27 @@ def floor_dp(x, dp):
     return math.floor(x * f + EPS) / f
 
 
+def is_short(p):
+    return (p.get("position_side") or p.get("side")) == "short"
+
+
 def position_value(p):
+    """Long: qty x last x multiplier. Short: collateral (qty x entry) + (entry - last) x qty."""
+    if is_short(p):
+        return p["qty"] * (2 * p["entry"] - p["last"])
     return p["qty"] * p["last"] * MULTIPLIER[p["type"]]
+
+
+def unrealized_of(p):
+    mult = MULTIPLIER[p["type"]]
+    d = (p["entry"] - p["last"]) if is_short(p) else (p["last"] - p["entry"])
+    return d * p["qty"] * mult
+
+
+def exit_fill(p, price, session=None):
+    """Closing fill: a long sells below the price, a short buys back above it."""
+    sl = slip(p["type"], session)
+    return price * (1 + sl) if is_short(p) else price * (1 - sl)
 
 
 def equity_of(acct, positions):
@@ -638,16 +663,22 @@ def record_equity(acct, positions, utc, force=False):
 
 
 def close_position(acct, positions, sym, qty, price, reason, utc, extra=None):
-    """Sell qty of sym at price (already slipped). Returns the trade record."""
+    """Close qty of sym at price (already slipped): sell a long, cover a short. Returns the trade record."""
     p = positions[sym]
     mult = MULTIPLIER[p["type"]]
-    proceeds = qty * price * mult
-    pnl = (price - p["entry"]) * qty * mult
+    if is_short(p):
+        pnl = (p["entry"] - price) * qty
+        proceeds = qty * p["entry"] + pnl          # collateral back, plus/minus the P&L
+        action, pct = "cover", (p["entry"] - price) / p["entry"] * 100
+    else:
+        pnl = (price - p["entry"]) * qty * mult
+        proceeds = qty * price * mult
+        action, pct = "sell", (price / p["entry"] - 1) * 100
     acct["cash"] = r6(acct["cash"] + proceeds)
     acct["realized_pnl"] = r6(acct.get("realized_pnl", 0.0) + pnl)
-    rec = {"t": iso_z(utc), "side": "sell", "symbol": sym, "type": p["type"], "qty": qty, "price": r6(price),
-           "strategy": p["strategy"], "reason": reason, "realized_pnl": r2(pnl),
-           "pnl_pct": r2((price / p["entry"] - 1) * 100)}
+    rec = {"t": iso_z(utc), "side": action, "position_side": "short" if is_short(p) else "long", "symbol": sym,
+           "type": p["type"], "qty": qty, "price": r6(price),
+           "strategy": p["strategy"], "reason": reason, "realized_pnl": r2(pnl), "pnl_pct": r2(pct)}
     if extra:
         rec.update(extra)
     left = r6(p["qty"] - qty)
@@ -805,7 +836,8 @@ def cmd_buy(a):
         if ds["new_entries_blocked"]:
             raise Rejected("REJECTED: %s. No new entries today (sells and stops still work)." % ds["block_reason"])
         if sym in positions:
-            raise Rejected("already holding %s: sell it or modify its stop/target instead of adding" % sym)
+            raise Rejected("already holding %s (%s): close it or modify its stop/target instead of adding" % (
+                sym, "short" if is_short(positions[sym]) else "long"))
         if len(positions) >= int(rules["max_open_positions"]):
             raise Rejected("REJECTED: %d open positions already (max %d)" % (len(positions), rules["max_open_positions"]))
 
@@ -838,7 +870,7 @@ def cmd_buy(a):
 
         utc = now_utc()
         acct["cash"] = r6(acct["cash"] - cost)
-        pos = {"symbol": sym, "type": kind, "qty": qty, "entry": r6(fill), "last": q["price"], "stop": float(a.stop),
+        pos = {"symbol": sym, "position_side": "long", "side": "long", "type": kind, "qty": qty, "entry": r6(fill), "last": q["price"], "stop": float(a.stop),
                "target": float(a.target) if a.target is not None else None, "strategy": a.strategy,
                "opened": iso_z(utc), "reason": a.reason, "initial_stop": float(a.stop),
                "max_loss_usd": r2((fill - a.stop) * qty * mult)}
@@ -847,7 +879,7 @@ def cmd_buy(a):
         positions[sym] = pos
         write_json("positions.json", positions)
         write_json("account.json", acct)
-        rec = {"t": iso_z(utc), "side": "buy", "symbol": sym, "type": kind, "qty": qty, "price": r6(fill),
+        rec = {"t": iso_z(utc), "side": "buy", "position_side": "long", "symbol": sym, "type": kind, "qty": qty, "price": r6(fill),
                "strategy": a.strategy, "reason": a.reason, "stop": float(a.stop), "target": pos["target"],
                "fill_basis": fill_basis, "quote": q["price"]}
         if a.quota:
@@ -869,6 +901,8 @@ def cmd_sell(a):
     acct, positions = load_account()
     if sym not in positions:
         raise Rejected("no open position in %s" % sym)
+    if is_short(positions[sym]):
+        raise Rejected("%s is a short position: use cover" % sym)
     kind = positions[sym]["type"]
     sess = None
     if kind == "option":
@@ -913,6 +947,136 @@ def cmd_sell(a):
     return {"ok": True, "trade": rec, "cash": r2(acct["cash"])}, txt
 
 
+def cmd_short(a):
+    """Short a stock/ETF. Stop REQUIRED, ABOVE the fill, at most 15% above it. 100% cash collateral."""
+    sym = a.symbol.upper()
+    kind = instrument_type(sym)
+    if kind != "stock":
+        raise Rejected("REJECTED: only stocks/ETFs can be shorted (%s is a %s)" % (sym, kind))
+    if a.stop is None:
+        raise Rejected("REJECTED: every short needs --stop ABOVE the entry. Max loss per trade is %.0f%% (rule)."
+                       % HARD_MAX_LOSS_PCT)
+    if not (a.stop > 0):
+        raise Rejected("--stop must be a positive price")
+    if (a.dollars is None) == (a.qty is None):
+        raise Rejected("give exactly one of --dollars or --qty")
+    if not (a.reason or "").strip():
+        raise Rejected("--reason is required (quote the /trading-sim verdict numbers)")
+    acct0 = read_json("account.json")
+    if acct0 and acct0.get("halted"):
+        raise Rejected(halt_message(acct0["halted"]))
+    m = market_status()
+    if not m["us_open"]:
+        raise Rejected("REJECTED: US market is %s; shorts open only in the regular session (next open %s)"
+                       % (m["session"], m["next_open"]))
+    q = get_quote(sym)
+    fill = q["price"] * (1 - SLIPPAGE["stock"])      # worse for the short seller
+    with Lock():
+        acct, positions = load_account()
+        rules = effective_rules(acct)
+        was = acct.get("halted")
+        h = check_halt(acct, positions, now_utc(), rules)
+        if h:
+            if not was:
+                write_json("account.json", acct)
+            raise Rejected(halt_message(h))
+        max_loss = rules["max_loss_pct_per_trade"]
+        if a.stop <= fill:
+            raise Rejected("REJECTED: a short's stop %s must be ABOVE the fill price %s" % (fmt_px(a.stop), fmt_px(fill)))
+        loss_pct = (a.stop - fill) / fill * 100
+        if loss_pct > max_loss + 1e-7:
+            ceiling = math.floor(fill * (1 + max_loss / 100) * 1e6) / 1e6
+            raise Rejected("REJECTED: stop %s is %.2f%% above the short fill %s; the rule is max %.0f%% loss per trade. "
+                           "Highest allowed stop: %s (fill x %.2f)." % (fmt_px(a.stop), loss_pct, fmt_px(fill), max_loss,
+                                                                       fmt_px(ceiling), 1 + max_loss / 100))
+        if a.target is not None and a.target >= fill:
+            raise Rejected("--target %s must be below the short fill %s" % (fmt_px(a.target), fmt_px(fill)))
+        ds = day_stats(acct, positions, now_utc(), "regular", rules)
+        if ds["new_entries_blocked"]:
+            raise Rejected("REJECTED: %s. No new entries today (covers and stops still work)." % ds["block_reason"])
+        if sym in positions:
+            raise Rejected("already holding %s (%s): can't short a symbol you hold" % (sym, "short" if is_short(positions[sym]) else "long"))
+        if len(positions) >= int(rules["max_open_positions"]):
+            raise Rejected("REJECTED: %d open positions already (max %d)" % (len(positions), rules["max_open_positions"]))
+        shorts = sum(1 for p in positions.values() if is_short(p))
+        if shorts >= int(rules["max_short_positions"]):
+            raise Rejected("REJECTED: %d short positions already (max %d)" % (shorts, rules["max_short_positions"]))
+        qty = floor_dp(a.dollars / fill if a.dollars is not None else a.qty, 6)
+        if a.dollars is not None and not (a.dollars > 0):
+            raise Rejected("--dollars must be above 0")
+        if qty <= 0:
+            raise Rejected("REJECTED: that shorts 0 shares at %s" % fmt_px(fill))
+        collateral = qty * fill
+        equity = equity_of(acct, positions)
+        if collateral > acct["cash"] + 1e-6:
+            raise Rejected("REJECTED: collateral %s (100%% of the short) is more than cash %s (no margin)" % (
+                money(collateral), money(acct["cash"])))
+        cap = equity * float(rules["max_short_position_pct"]) / 100
+        if collateral > cap + 1e-6:
+            raise Rejected("REJECTED: short size %s is over the max short position %s (%s%% of equity %s)" % (
+                money(collateral), money(cap), rules["max_short_position_pct"], money(equity)))
+        utc = now_utc()
+        acct["cash"] = r6(acct["cash"] - collateral)
+        pos = {"symbol": sym, "position_side": "short", "side": "short", "type": "stock", "qty": qty, "entry": r6(fill), "last": q["price"],
+               "stop": float(a.stop), "target": float(a.target) if a.target is not None else None,
+               "strategy": a.strategy, "opened": iso_z(utc), "reason": a.reason, "initial_stop": float(a.stop),
+               "collateral": r6(collateral), "max_loss_usd": r2((a.stop - fill) * qty)}
+        positions[sym] = pos
+        write_json("positions.json", positions)
+        write_json("account.json", acct)
+        rec = {"t": iso_z(utc), "side": "short", "position_side": "short", "symbol": sym, "type": "stock", "qty": qty,
+               "price": r6(fill), "strategy": a.strategy, "reason": a.reason, "stop": float(a.stop),
+               "target": pos["target"], "fill_basis": "last-0.05%", "quote": q["price"], "collateral": r2(collateral)}
+        if a.quota:
+            rec["quota"] = True
+            pos["quota"] = True
+        append_jsonl("trades.jsonl", rec)
+        record_equity(acct, positions, utc)
+    txt = ("SHORTED %s %s @ %s (quote %s) collateral %s | stop %s = %.2f%% risk (max loss %s) | target %s | cash left %s" % (
+        fmt_qty(qty), sym, fmt_px(fill), fmt_px(q["price"]), money(collateral), fmt_px(a.stop), loss_pct,
+        money(pos["max_loss_usd"]), fmt_px(a.target) if a.target else "none", money(acct["cash"])))
+    return {"ok": True, "trade": rec, "position": pos, "collateral": r2(collateral), "risk_pct": r2(loss_pct),
+            "cash": r2(acct["cash"])}, txt
+
+
+def cmd_cover(a):
+    """Buy back a short. Never blocked by the daily loss limit or the halt."""
+    sym = a.symbol.upper()
+    if not (a.reason or "").strip():
+        raise Rejected("--reason is required")
+    acct, positions = load_account()
+    if sym not in positions:
+        raise Rejected("no open position in %s" % sym)
+    if not is_short(positions[sym]):
+        raise Rejected("%s is a long position: use sell" % sym)
+    m = market_status()
+    if not m["us_open"]:
+        raise Rejected("REJECTED: US market is %s; covers fill only in the regular session (next open %s). "
+                       "monitor still fires the stop." % (m["session"], m["next_open"]))
+    q = get_quote(sym)
+    with Lock():
+        acct, positions = load_account()
+        if sym not in positions or not is_short(positions[sym]):
+            raise Rejected("no open short in %s" % sym)
+        p = positions[sym]
+        qty = p["qty"] if a.qty is None else a.qty
+        if qty <= 0 or qty > p["qty"] + EPS:
+            raise Rejected("--qty must be above 0 and at most %s" % fmt_qty(p["qty"]))
+        qty = min(qty, p["qty"])
+        p["last"] = q["price"]
+        utc = now_utc()
+        rec = close_position(acct, positions, sym, qty, exit_fill(p, q["price"]), a.reason, utc, {"trigger": "manual"})
+        if sym in positions:
+            positions[sym]["collateral"] = r6(positions[sym]["qty"] * positions[sym]["entry"])
+        check_halt(acct, positions, utc)
+        write_json("positions.json", positions)
+        write_json("account.json", acct)
+        record_equity(acct, positions, utc)
+    txt = "COVERED %s %s @ %s  realized %s (%+.2f%%)  cash %s" % (
+        fmt_qty(qty), sym, fmt_px(rec["price"]), money(rec["realized_pnl"]), rec["pnl_pct"], money(acct["cash"]))
+    return {"ok": True, "trade": rec, "cash": r2(acct["cash"])}, txt
+
+
 def cmd_modify(a):
     sym = a.symbol.upper()
     if a.stop is None and a.target is None:
@@ -924,7 +1088,19 @@ def cmd_modify(a):
             raise Rejected("no open position in %s" % sym)
         p = positions[sym]
         changes = {}
-        if a.stop is not None:
+        if a.stop is not None and is_short(p):
+            if a.stop > p["stop"] + EPS:
+                raise Rejected("REJECTED: short stops only move DOWN (tighten). Current stop %s, asked %s." % (
+                    fmt_px(p["stop"]), fmt_px(a.stop)))
+            ceiling = p["entry"] * (1 + rules["max_loss_pct_per_trade"] / 100)
+            if a.stop > ceiling + EPS:
+                raise Rejected("REJECTED: stop %s is above the %.0f%% ceiling %s of entry %s" % (
+                    fmt_px(a.stop), rules["max_loss_pct_per_trade"], fmt_px(ceiling), fmt_px(p["entry"])))
+            if a.stop <= p["last"]:
+                raise Rejected("stop %s is at/below the last price %s: use cover instead" % (fmt_px(a.stop), fmt_px(p["last"])))
+            changes["stop"] = (p["stop"], float(a.stop))
+            p["stop"] = float(a.stop)
+        elif a.stop is not None:
             if a.stop < p["stop"] - EPS:
                 raise Rejected("REJECTED: stops only move UP (tighten). Current stop %s, asked %s." % (
                     fmt_px(p["stop"]), fmt_px(a.stop)))
@@ -937,7 +1113,9 @@ def cmd_modify(a):
             changes["stop"] = (p["stop"], float(a.stop))
             p["stop"] = float(a.stop)
         if a.target is not None:
-            if a.target <= p["stop"]:
+            if is_short(p) and a.target >= p["stop"]:
+                raise Rejected("a short's target must be below the stop %s" % fmt_px(p["stop"]))
+            if not is_short(p) and a.target <= p["stop"]:
                 raise Rejected("target must be above the stop %s" % fmt_px(p["stop"]))
             changes["target"] = (p.get("target"), float(a.target))
             p["target"] = float(a.target)
@@ -1011,9 +1189,10 @@ def cmd_monitor(a):
             if not can_fill:
                 continue
             last = q["price"]
-            if last <= p["stop"] + EPS:
-                fill = sell_fill(kind, last, psess)
-                loss_pct = (p["entry"] - fill) / p["entry"] * 100
+            short = is_short(p)
+            if (last >= p["stop"] - EPS) if short else (last <= p["stop"] + EPS):
+                fill = exit_fill(p, last, psess)
+                loss_pct = ((fill - p["entry"]) if short else (p["entry"] - fill)) / p["entry"] * 100
                 gap = loss_pct > rules["max_loss_pct_per_trade"] + 1e-7
                 extra = {"trigger": "stop", "stop": p["stop"]}
                 if psess:
@@ -1027,8 +1206,8 @@ def cmd_monitor(a):
                 actions.append({"action": "stop", "symbol": sym, "price": r6(fill), "gap": gap,
                                 "realized_pnl": rec["realized_pnl"], "pnl_pct": rec["pnl_pct"]})
                 continue
-            if p.get("target") and last >= p["target"] - EPS:
-                fill = sell_fill(kind, last, psess)
+            if p.get("target") and ((last <= p["target"] + EPS) if short else (last >= p["target"] - EPS)):
+                fill = exit_fill(p, last, psess)
                 rec = close_position(acct, positions, sym, p["qty"], fill,
                                      "target hit at %s (target %s)" % (fmt_px(last), fmt_px(p["target"])),
                                      utc, dict({"trigger": "target", "target": p["target"]},
@@ -1039,7 +1218,7 @@ def cmd_monitor(a):
             if p["strategy"] == "day" and m["us_open"]:
                 opened_ny = to_eastern(datetime.datetime.fromisoformat(p["opened"].replace("Z", ""))).date()
                 if (flatten_at and utc >= flatten_at) or opened_ny < local.date():
-                    fill = sell_fill(kind, last)
+                    fill = exit_fill(p, last)
                     rec = close_position(acct, positions, sym, p["qty"], fill,
                                          "day trade flattened before the close (%s ET)" % local.strftime("%H:%M"),
                                          utc, {"trigger": "flatten"})
@@ -1050,14 +1229,22 @@ def cmd_monitor(a):
         if (trading_day(local.date()) and local.time() >= pp_time and acct.get("profit_protect_date") != today
                 and positions):
             ds = day_stats(acct, positions, utc, m["session"], rules)
-            if ds["day_pnl"] > 0:
+            if ds["day_pnl"] > 0 and ds["day_pnl_pct"] >= float(rules.get("profit_protect_min_pct", 0.5)):
                 raised, skipped = [], []
                 for sym, p in positions.items():
-                    if p["entry"] > p["stop"] and p["last"] > p["entry"]:
-                        raised.append({"symbol": sym, "from": p["stop"], "to": p["entry"]})
+                    if p.get("type") == "crypto":
+                        continue        # 24/7 market: no end of day to protect
+                    if is_short(p):     # shorts: stop moves DOWN to entry when the price is below entry
+                        if p["stop"] > p["entry"] and p["last"] < p["entry"]:
+                            raised.append({"symbol": sym, "side": "short", "from": p["stop"], "to": p["entry"]})
+                            p["stop"] = p["entry"]
+                        elif p["stop"] > p["entry"]:
+                            skipped.append(sym)
+                    elif p["entry"] > p["stop"] and p["last"] > p["entry"]:
+                        raised.append({"symbol": sym, "side": "long", "from": p["stop"], "to": p["entry"]})
                         p["stop"] = p["entry"]
                     elif p["entry"] > p["stop"]:
-                        skipped.append(sym)   # under water: a breakeven stop would sit above the price
+                        skipped.append(sym)   # under water: a breakeven stop would be through the price
                 acct["profit_protect_date"] = today
                 actions.append({"action": "profit_protect", "day_pnl": ds["day_pnl"], "raised": raised,
                                 "skipped_below_entry": skipped})
@@ -1107,7 +1294,7 @@ def day_stats(acct, positions, utc, session, rules=None):
     market_day = trading_day(today)
     buys = 0
     for r in read_jsonl("trades.jsonl"):
-        if r.get("side") != "buy":
+        if r.get("side") not in ("buy", "short"):
             continue
         try:
             t = datetime.datetime.fromisoformat(str(r["t"]).replace("Z", ""))
@@ -1155,13 +1342,17 @@ def status_obj(acct, positions):
     rows, unreal = [], 0.0
     for sym, p in positions.items():
         mult = MULTIPLIER[p["type"]]
-        u = (p["last"] - p["entry"]) * p["qty"] * mult
+        u = unrealized_of(p)
         unreal += u
-        rows.append({"symbol": sym, "type": p["type"], "qty": p["qty"], "entry": p["entry"], "last": p["last"],
+        sh = is_short(p)
+        ps = "short" if sh else "long"
+        rows.append({"symbol": sym, "position_side": ps, "side": ps, "type": p["type"], "qty": p["qty"],
+                     "entry": p["entry"], "last": p["last"],
                      "stop": p["stop"], "target": p.get("target"), "strategy": p["strategy"], "opened": p["opened"],
-                     "unrealized_pnl": r2(u), "unrealized_pct": r2((p["last"] / p["entry"] - 1) * 100),
-                     "risk_to_stop_pct": r2((p["last"] - p["stop"]) / p["last"] * 100) if p["last"] else None,
-                     "loss_at_stop_pct": r2((p["entry"] - p["stop"]) / p["entry"] * 100),
+                     "unrealized_pnl": r2(u), "unrealized_pct": r2(u / (p["entry"] * p["qty"] * mult) * 100),
+                     "risk_to_stop_pct": r2(((p["stop"] - p["last"]) if sh else (p["last"] - p["stop"])) / p["last"] * 100)
+                     if p["last"] else None,
+                     "loss_at_stop_pct": r2(((p["stop"] - p["entry"]) if sh else (p["entry"] - p["stop"])) / p["entry"] * 100),
                      "market_value": r2(position_value(p)), "multiplier": mult})
     eq = equity_of(acct, positions)
     return {"account": {"cash": r2(acct["cash"]), "equity": r2(eq), "start_balance": acct["start_balance"],
@@ -1171,7 +1362,8 @@ def status_obj(acct, positions):
                         "created": acct["created"], "last_monitor": acct.get("last_monitor"),
                         "account_loss_pct": r2((acct["start_balance"] - eq) / acct["start_balance"] * 100),
                         "halt_level": r2(halt_level(acct, rules)), "halted": acct.get("halted")},
-            "rules": rules, "positions": rows, "open_count": len(rows)}
+            "rules": rules, "positions": rows, "open_count": len(rows),
+            "short_count": sum(1 for r in rows if r["side"] == "short")}
 
 
 def cmd_status(a):
@@ -1220,8 +1412,8 @@ def _status(a):
         "account halt level %s (%g%% below start; now %.2f%% down)" % (
             money(ac["halt_level"]), s["rules"]["max_account_loss_pct"], ac["account_loss_pct"])]
     for r in s["positions"]:
-        lines.append("  %-20s %-6s %-7s qty %s entry %s last %s stop %s target %s  %s (%+.2f%%)  to stop %.2f%%" % (
-            r["symbol"], r["type"], r["strategy"], fmt_qty(r["qty"]), fmt_px(r["entry"]), fmt_px(r["last"]),
+        lines.append("  %-20s %-5s %-6s %-7s qty %s entry %s last %s stop %s target %s  %s (%+.2f%%)  to stop %.2f%%" % (
+            r["symbol"], r["side"].upper(), r["type"], r["strategy"], fmt_qty(r["qty"]), fmt_px(r["entry"]), fmt_px(r["last"]),
             fmt_px(r["stop"]), fmt_px(r["target"]) if r["target"] else "none", money(r["unrealized_pnl"]),
             r["unrealized_pct"], r["risk_to_stop_pct"] or 0))
     if not s["positions"]:
@@ -1330,6 +1522,19 @@ def build_parser():
     p.add_argument("symbol")
     p.add_argument("--qty", type=float)
     p.add_argument("--reason", required=True)
+    p = add("short", help="short a stock/ETF (stop REQUIRED above the fill, regular session, cash collateral)")
+    p.add_argument("symbol")
+    p.add_argument("--dollars", type=float)
+    p.add_argument("--qty", type=float)
+    p.add_argument("--stop", type=float, help="REQUIRED, above the fill, at most 15%% above it")
+    p.add_argument("--target", type=float)
+    p.add_argument("--strategy", required=True, choices=("day", "swing"))
+    p.add_argument("--reason", required=True)
+    p.add_argument("--quota", action="store_true", help="this is today's quota trade (same hard rules)")
+    p = add("cover", help="buy back a short")
+    p.add_argument("symbol")
+    p.add_argument("--qty", type=float)
+    p.add_argument("--reason", required=True)
     p = add("modify", help="tighten a stop / move the target")
     p.add_argument("symbol")
     p.add_argument("--stop", type=float)
@@ -1338,7 +1543,7 @@ def build_parser():
     p = add("status", help="account and positions")
     p.add_argument("--refresh", action="store_true", help="fetch fresh prices first")
     p = add("rules", help="show rules (--set is for humans only)")
-    p.add_argument("--set", action="append", metavar="KEY=VALUE", help="human-only: max_account_loss_pct=N (1-50)")
+    p.add_argument("--set", action="append", metavar="KEY=VALUE", help="human-only: max_account_loss_pct=N (1-50), max_open_positions=N (1-10)")
     p = add("trades", help="trade log")
     p.add_argument("--limit", type=int, default=50)
     return ap
@@ -1346,7 +1551,7 @@ def build_parser():
 
 COMMANDS = {"init": cmd_init, "market": cmd_market, "quote": cmd_quote, "buy": cmd_buy, "sell": cmd_sell,
             "modify": cmd_modify, "monitor": cmd_monitor, "status": cmd_status, "trades": cmd_trades,
-            "rules": cmd_rules}
+            "rules": cmd_rules, "short": cmd_short, "cover": cmd_cover}
 
 
 def main(argv=None):

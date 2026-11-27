@@ -80,6 +80,10 @@ CACHE_TTL = {"5m": 300, "1h": 900, "1d": 3600}
 RULE_MAX_LOSS = 15.0            # % of position, the user's hard rule
 RISK_FREE = 0.04                 # Black-Scholes rate (flat assumption)
 BLOCK = 5
+GATES = {  # TAKE thresholds; strict compares inclusively (>= / <=)
+    "default": {"min_ev": 0.10, "max_pstop": 0.50, "max_cvar": 15.0, "inclusive": False},
+    "strict": {"min_ev": 0.30, "max_pstop": 0.35, "max_cvar": 10.0, "inclusive": True},
+}
 GBM_MIN_STEPS = 64
 SESSION_BARS = 78
 OPEN_MIN, CLOSE_MIN, EARLY_MIN = 9 * 60 + 30, 16 * 60, 13 * 60
@@ -573,13 +577,12 @@ def pct(sorted_a, q):
     return sorted_a[min(len(sorted_a) - 1, max(0, int(q * len(sorted_a))))]
 
 
-def summarize(results, valuer, entry, stop, target):
-    """results -> stats dict. valuer(kind, j, x, at_open) -> exit premium/price."""
+def summarize(results, valuer, entry, stop, target, short=False):
+    """results -> stats dict. valuer(j, x, at_open) -> exit premium/price. short: P&L = entry - exit."""
     n = len(results)
     rets, exits, maes = [], [], []
     cnt = [0, 0, 0, 0]
-    risk = (entry - stop) / entry
-    t_ret, s_ret = target / entry - 1.0, stop / entry - 1.0
+    risk = abs(entry - stop) / entry
     for kind, j, x, adv, advj in results:
         cnt[kind] += 1
         if kind == 1:
@@ -587,13 +590,18 @@ def summarize(results, valuer, entry, stop, target):
         elif kind == 2:
             px = stop
         elif kind == 3:
-            px = min(stop, valuer(j, x, True))
+            po = valuer(j, x, True)
+            px = max(stop, po) if short else min(stop, po)
         else:
             px = valuer(j, x, False)
         exits.append(px)
-        rets.append(px / entry - 1.0)
         a = valuer(advj, adv, False) if kind < 2 else px
-        maes.append(max(0.0, 1.0 - min(a, entry) / entry))
+        if short:
+            rets.append(1.0 - px / entry)
+            maes.append(max(0.0, max(a, entry) / entry - 1.0))
+        else:
+            rets.append(px / entry - 1.0)
+            maes.append(max(0.0, 1.0 - min(a, entry) / entry))
     rets.sort()
     exits.sort()
     maes.sort()
@@ -616,10 +624,10 @@ def summarize(results, valuer, entry, stop, target):
     }
 
 
-def history_stats(results, entry, stop, target, valuer):
+def history_stats(results, entry, stop, target, valuer, short=False):
     if not results:
         return {"fired": 0, "target": 0, "stop": 0, "neither": 0, "ev_r": None}
-    s = summarize(results, valuer, entry, stop, target)
+    s = summarize(results, valuer, entry, stop, target, short)
     n = len(results)
     return {"fired": n,
             "target": int(round(s["p_target_first"] * n)),
@@ -677,6 +685,15 @@ def sim_trade(a):
     occ = parse_occ(sym)
     if kind is None:
         kind = "option" if occ else ("crypto" if re.search(r"-(USD|USDT|EUR|CAD)$", sym) else "stock")
+    short = a.side == "short"
+    if short and kind != "stock":
+        raise SimError("shorts: stocks/ETFs only", 2)
+    gate = a.gate or ("strict" if short else "default")
+    pre = GATES[gate]
+    min_ev = a.min_ev if a.min_ev is not None else pre["min_ev"]
+    max_pstop = a.max_pstop if a.max_pstop is not None else pre["max_pstop"]
+    max_cvar_in = a.max_cvar if a.max_cvar is not None else pre["max_cvar"]
+    incl = pre["inclusive"]
     opt = None
     if kind == "option":
         opt = occ or (parse_option_spec(a.option_spec) if a.option_spec else None)
@@ -760,9 +777,10 @@ def sim_trade(a):
         notes.append(iv_src)
     else:
         entry = a.entry if a.entry is not None else S0
-        stop = a.stop if a.stop is not None else (entry * (1 - a.stop_pct / 100.0) if a.stop_pct else None)
-        target = a.target if a.target is not None else (entry * (1 + a.target_pct / 100.0) if a.target_pct else None)
-        long_dir = True
+        sg = -1.0 if short else 1.0
+        stop = a.stop if a.stop is not None else (entry * (1 - sg * a.stop_pct / 100.0) if a.stop_pct else None)
+        target = a.target if a.target is not None else (entry * (1 + sg * a.target_pct / 100.0) if a.target_pct else None)
+        long_dir = not short
         iv = None
 
         def valuer(j, x, at_open=False):
@@ -770,8 +788,10 @@ def sim_trade(a):
 
     if stop is None or target is None:
         raise SimError("give --stop/--stop-pct and --target/--target-pct", 2)
-    if not (0 < stop < entry < target):
-        raise SimError("long only: need 0 < stop < entry < target (got %.4g / %.4g / %.4g)" % (stop, entry, target), 2)
+    if short and not (0 < target < entry < stop):
+        raise SimError("short: need 0 < target < entry < stop (got stop %.4g / entry %.4g / target %.4g)" % (stop, entry, target), 2)
+    if not short and not (0 < stop < entry < target):
+        raise SimError("long: need 0 < stop < entry < target (got %.4g / %.4g / %.4g)" % (stop, entry, target), 2)
     if not opt:
         # stock/crypto barriers relative to where the path starts (the entry)
         sb = [math.log(stop / entry)] * N
@@ -785,7 +805,7 @@ def sim_trade(a):
     if "bootstrap" in methods:
         ts = time.time()
         res = run_bootstrap(rel, N, sb, tb, long_dir, paths, random.Random(a.seed))
-        out_methods["bootstrap"] = summarize(res, valuer, entry, stop, target)
+        out_methods["bootstrap"] = summarize(res, valuer, entry, stop, target, short)
         timings["bootstrap"] = round(time.time() - ts, 2)
     if "gbm" in methods:
         ts = time.time()
@@ -794,13 +814,13 @@ def sim_trade(a):
         else:
             mu = 0.5 * (mean_bar + 0.5 * sig_bar * sig_bar) - 0.5 * sig_bar * sig_bar
         res = run_gbm(N, sig_bar, mu, sb, tb, long_dir, paths, random.Random(a.seed + 1))
-        g = summarize(res, valuer, entry, stop, target)
+        g = summarize(res, valuer, entry, stop, target, short)
         g["vol_annual_pct"] = round(sig_bar * math.sqrt(bpy) * 100, 1)
         g["drift_annual_pct"] = round((mu + 0.5 * sig_bar * sig_bar) * bpy * 100, 1)
         out_methods["gbm"] = g
         timings["gbm"] = round(time.time() - ts, 2)
     ts = time.time()
-    hist = history_stats(walk_history(rel, N, sb, tb, long_dir), entry, stop, target, valuer)
+    hist = history_stats(walk_history(rel, N, sb, tb, long_dir), entry, stop, target, valuer, short)
     timings["history"] = round(time.time() - ts, 2)
 
     ms = list(out_methods.values())
@@ -819,20 +839,21 @@ def sim_trade(a):
     }
 
     # ---- the gate
-    max_cvar = min(a.max_cvar, RULE_MAX_LOSS)
-    if a.max_cvar > RULE_MAX_LOSS:
-        notes.append("--max-cvar %.1f ignored above the 15%% rule: using 15" % a.max_cvar)
-    stop_pct = (entry - stop) / entry * 100
-    r_mult = (target - entry) / (entry - stop)
+    max_cvar = min(max_cvar_in, RULE_MAX_LOSS)
+    if max_cvar_in > RULE_MAX_LOSS:
+        notes.append("--max-cvar %.1f ignored above the 15%% rule: using 15" % max_cvar_in)
+    stop_pct = abs(entry - stop) / entry * 100
+    r_mult = abs(target - entry) / abs(entry - stop)
     ok = True
     evs = " / ".join("%+.2fR %s" % (out_methods[k]["ev_r"], k) for k in out_methods)
-    ev_ok = all(m["ev_r"] > a.min_ev for m in ms)
-    reasons.append("%s EV %s (need > %+.2fR in %s)" % ("PASS" if ev_ok else "FAIL", evs, a.min_ev,
-                                                      "both" if len(ms) > 1 else "the method run"))
+    ev_ok = all((m["ev_r"] >= min_ev) if incl else (m["ev_r"] > min_ev) for m in ms)
+    reasons.append("%s EV %s (need %s %+.2fR in %s; %s gate)" % (
+        "PASS" if ev_ok else "FAIL", evs, ">=" if incl else ">", min_ev,
+        "both" if len(ms) > 1 else "the method run", gate))
     ok &= ev_ok
-    ps_ok = top["p_stop_first"] < a.max_pstop
-    reasons.append("%s P(stop first) %.0f%% (need < %.0f%%)%s" % (
-        "PASS" if ps_ok else "FAIL", top["p_stop_first"] * 100, a.max_pstop * 100,
+    ps_ok = (top["p_stop_first"] <= max_pstop) if incl else (top["p_stop_first"] < max_pstop)
+    reasons.append("%s P(stop first) %.0f%% (need %s %.0f%%)%s" % (
+        "PASS" if ps_ok else "FAIL", top["p_stop_first"] * 100, "<=" if incl else "<", max_pstop * 100,
         "; %.1f%% gap through it" % (out_methods["bootstrap"]["p_gap_through_stop"] * 100)
         if "bootstrap" in out_methods and out_methods["bootstrap"]["p_gap_through_stop"] > 0 else ""))
     ok &= ps_ok
@@ -841,7 +862,8 @@ def sim_trade(a):
         "PASS" if cv_ok else "FAIL", top["cvar95_pct"], "<=" if cv_ok else ">", max_cvar, top["cvar95_pct"]))
     ok &= cv_ok
     rule_ok = stop_pct <= RULE_MAX_LOSS + 1e-9
-    reasons.append("%s stop is %.1f%% below entry (rule: max %.0f%%)" % ("PASS" if rule_ok else "FAIL", stop_pct, RULE_MAX_LOSS))
+    reasons.append("%s stop is %.1f%% %s entry (rule: max %.0f%%)" % (
+        "PASS" if rule_ok else "FAIL", stop_pct, "above" if short else "below", RULE_MAX_LOSS))
     ok &= rule_ok
     if hist["fired"]:
         reasons.append("INFO history: %d past entries -> target %.0f%%, stop %.0f%%, neither %.0f%%, avg %+.2fR" % (
@@ -862,7 +884,7 @@ def sim_trade(a):
     verdict = "TAKE" if ok else "SKIP"
     result = dict(top)
     result.update({
-        "symbol": sym, "type": kind, "underlying": data_sym if opt else None,
+        "symbol": sym, "type": kind, "side": a.side, "underlying": data_sym if opt else None,
         "entry": round(entry, 4), "stop": round(stop, 4), "target": round(target, 4),
         "stop_pct": round(stop_pct, 2), "target_pct": round((target / entry - 1) * 100, 2), "r_multiple": round(r_mult, 3),
         "horizon": a.horizon, "horizon_label": hlabel, "bars": N, "interval": interval,
@@ -870,7 +892,8 @@ def sim_trade(a):
         "seed": a.seed, "paths": paths,
         "methods": out_methods, "history": hist,
         "option": dict(opt, iv=round(iv, 4), T_years=round(T0, 4), model_premium=round(model0, 4)) if opt else None,
-        "gate": {"min_ev_r": a.min_ev, "max_p_stop_first": a.max_pstop, "max_cvar95_pct": max_cvar, "max_stop_pct": RULE_MAX_LOSS},
+        "gate": {"preset": gate, "min_ev_r": min_ev, "max_p_stop_first": max_pstop, "max_cvar95_pct": max_cvar,
+                 "inclusive": incl, "max_stop_pct": RULE_MAX_LOSS},
         "verdict": verdict, "reasons": reasons,
         "timings_s": timings, "elapsed_s": round(time.time() - t0, 2),
     })
@@ -883,11 +906,13 @@ def num(x):
 
 def fmt_trade(r):
     L = []
-    L.append("trading-sim  %s %s  %s  %s paths/method  seed %d" % (
-        r["symbol"], r["type"], r["horizon_label"], format(r["paths"], ","), r["seed"]))
+    L.append("trading-sim  %s %s %s  %s  %s paths/method  seed %d  gate %s" % (
+        r["side"].upper(), r["symbol"], r["type"], r["horizon_label"], format(r["paths"], ","), r["seed"],
+        r["gate"]["preset"]))
     unit = "premium" if r["type"] == "option" else "price"
-    L.append("Entry %s %s  stop %s (-%.1f%%)  target %s (+%.1f%%)  = %.2fR" % (
-        unit, num(r["entry"]), num(r["stop"]), r["stop_pct"], num(r["target"]), r["target_pct"], r["r_multiple"]))
+    L.append("Entry %s %s  stop %s (%+.1f%%)  target %s (%+.1f%%)  = %.2fR" % (
+        unit, num(r["entry"]), num(r["stop"]), (r["stop"] / r["entry"] - 1) * 100, num(r["target"]),
+        r["target_pct"], r["r_multiple"]))
     L.append("%-14s %8s %8s %8s %7s %8s %7s %7s" % ("", "target1", "stop1", "neither", "EV R", "EV %", "CVaR95", "MAE95"))
     for k, m in r["methods"].items():
         L.append("%-14s %7.1f%% %7.1f%% %7.1f%% %+7.2f %+7.2f%% %6.1f%% %6.1f%%" % (
@@ -1155,6 +1180,90 @@ def fmt_portfolio(r):
     return "\n".join(L)
 
 
+# ---------------------------------------------------------------- rank
+
+def atr_pct(sym, n=14):
+    """Average true range of the last n DAILY bars, as % of the last close."""
+    bars, _ = load_bars(sym, "1d", "2y")
+    if len(bars) < n + 1:
+        raise SimError("only %d daily bars for %s: too few for ATR" % (len(bars), sym))
+    trs = []
+    for i in range(len(bars) - n, len(bars)):
+        pc = bars[i - 1][4]
+        _, o, h, l, c = bars[i]
+        trs.append(max(h, o, c) - min(l, o, c) if pc <= 0 else max(max(h, o, c) - min(l, o, c), abs(h - pc), abs(l - pc)))
+    return sum(trs) / n / bars[-1][4] * 100
+
+
+def short_reason(r):
+    fails = [x[5:] for x in r["reasons"] if x.startswith("FAIL ")]
+    return "; ".join(f.split(" (")[0] for f in fails) if fails else "all gates pass"
+
+
+def sim_rank(a):
+    """Run `trade` on every symbol with the same rules and seed, then sort in code (never by hand)."""
+    t0 = time.time()
+    syms = []
+    for x in (a.symbols or "").split(","):
+        x = x.strip().upper()
+        if x and x not in syms:
+            syms.append(x)
+    if not syms:
+        raise SimError("--symbols wants a comma list, e.g. SPY,QQQ,BTC-USD", 2)
+    if a.target_r <= 0:
+        raise SimError("--target-r must be > 0", 2)
+    ranked, skipped = [], []
+    for sym in syms:
+        kind = a.type
+        if kind == "auto":
+            kind = "crypto" if re.search(r"-(USD|USDT|EUR|CAD)$", sym) else "stock"
+        try:
+            if a.stop_atr:
+                atr = atr_pct(sym)
+                stop_pct = min(15.0, max(0.5, a.stop_atr * atr))
+                how = "%.2f x ATR %.2f%%" % (a.stop_atr, atr)
+            else:
+                stop_pct = a.stop_pct if a.stop_pct else (8.0 if kind == "crypto" else 4.0)
+                how = "fixed"
+            argv = ["trade", sym, "--type", kind, "--side", a.side, "--horizon", a.horizon,
+                    "--stop-pct", repr(stop_pct), "--target-pct", repr(stop_pct * a.target_r),
+                    "--paths", str(a.paths), "--seed", str(a.seed)]
+            if a.gate:
+                argv += ["--gate", a.gate]
+            r = sim_trade(build_parser().parse_args(argv))
+        except SimError as e:
+            skipped.append({"symbol": sym, "error": str(e)})
+            continue
+        ranked.append({"symbol": sym, "type": kind, "side": a.side, "verdict": r["verdict"], "ev_r": r["ev_r"],
+                       "p_stop_first": r["p_stop_first"], "cvar95_pct": r["cvar95_pct"],
+                       "entry": r["entry"], "stop": r["stop"], "target": r["target"],
+                       "stop_pct": round(stop_pct, 2), "stop_rule": how, "gate": r["gate"]["preset"],
+                       "reason": short_reason(r), "reasons": r["reasons"]})
+    ranked.sort(key=lambda x: (x["verdict"] != "TAKE", -x["ev_r"], x["p_stop_first"], x["symbol"]))
+    for i, x in enumerate(ranked, 1):
+        x["rank"] = i
+    if a.top:
+        ranked = ranked[:a.top]
+    return {"ranked": ranked, "skipped": skipped, "side": a.side, "horizon": a.horizon, "target_r": a.target_r,
+            "paths": a.paths, "seed": a.seed, "sort": "TAKE first, then ev_r desc, then p_stop_first asc",
+            "elapsed_s": round(time.time() - t0, 2)}
+
+
+def fmt_rank(r):
+    L = ["trading-sim rank  %s  horizon %s  target %.2fR  %s paths/method  seed %d  (%s)" % (
+        r["side"].upper(), r["horizon"], r["target_r"], format(r["paths"], ","), r["seed"], r["sort"])]
+    L.append("%4s  %-10s %-5s %7s %7s %7s %11s %11s %11s  %s" % (
+        "rank", "symbol", "gate", "EV R", "Pstop", "CVaR95", "entry", "stop", "target", "why"))
+    for x in r["ranked"]:
+        L.append("%4d  %-10s %-5s %+7.2f %6.0f%% %6.1f%% %11s %11s %11s  %s" % (
+            x["rank"], x["symbol"], x["verdict"], x["ev_r"], x["p_stop_first"] * 100, x["cvar95_pct"],
+            num(x["entry"]), num(x["stop"]), num(x["target"]), x["reason"]))
+    for x in r["skipped"]:
+        L.append("   -  %-10s ERROR %s" % (x["symbol"], x["error"]))
+    L.append("(%.2fs)" % r["elapsed_s"])
+    return "\n".join(L)
+
+
 # ---------------------------------------------------------------- CLI
 
 def build_parser():
@@ -1177,9 +1286,11 @@ def build_parser():
     t.add_argument("--iv", type=float, help="implied vol as a decimal (0.35)")
     t.add_argument("--today", help="YYYY-MM-DD, pins the date for option time-to-expiry")
     t.add_argument("--gbm-drift", choices=("recent", "zero"), default="recent")
-    t.add_argument("--min-ev", type=float, default=0.10)
-    t.add_argument("--max-pstop", type=float, default=0.50)
-    t.add_argument("--max-cvar", type=float, default=15.0)
+    t.add_argument("--side", choices=("long", "short"), default="long")
+    t.add_argument("--gate", choices=("default", "strict"), help="default for long, strict for short")
+    t.add_argument("--min-ev", type=float)
+    t.add_argument("--max-pstop", type=float)
+    t.add_argument("--max-cvar", type=float)
     t.add_argument("--seed", type=int, default=19)
     t.add_argument("--json", action="store_true")
 
@@ -1199,6 +1310,21 @@ def build_parser():
     k.add_argument("--win-rate", type=float, required=True)
     k.add_argument("--payoff", type=float, required=True)
     k.add_argument("--json", action="store_true")
+
+    q = sp.add_parser("rank", help="simulate many symbols with one rule set and sort them in code")
+    q.add_argument("--symbols", required=True, help="comma list, e.g. SPY,QQQ,NVDA,BTC-USD")
+    q.add_argument("--type", choices=("stock", "crypto", "auto"), default="auto")
+    q.add_argument("--side", choices=("long", "short"), default="long")
+    q.add_argument("--horizon", default="3d")
+    g = q.add_mutually_exclusive_group()
+    g.add_argument("--stop-pct", type=float, help="default: stock 4, crypto 8")
+    g.add_argument("--stop-atr", type=float, help="stop = K x 14-day ATR%%, bounded 0.5..15")
+    q.add_argument("--target-r", type=float, default=2.0)
+    q.add_argument("--gate", choices=("default", "strict"))
+    q.add_argument("--paths", type=int, default=4000)
+    q.add_argument("--top", type=int)
+    q.add_argument("--seed", type=int, default=19)
+    q.add_argument("--json", action="store_true")
 
     p = sp.add_parser("portfolio", help="1-day VaR/CVaR of the paper account")
     p.add_argument("--positions")
@@ -1225,6 +1351,10 @@ def main(argv=None):
             fmt = lambda k: "Kelly: full %.2f%%  half %.2f%%  recommended %.2f%% of account per trade%s  (expectancy %+.2fR)" % (
                 k["kelly_full_pct"], k["half_kelly_pct"], k["recommended_risk_pct"],
                 " (capped by 15% rule)" if k["capped_by_15pct_rule"] else "", k["expectancy_r"])
+        elif a.cmd == "rank":
+            if a.paths < 100:
+                raise SimError("--paths must be at least 100", 2)
+            res, fmt = sim_rank(a), fmt_rank
         else:
             res, fmt = sim_portfolio(a), fmt_portfolio
     except SimError as e:

@@ -4,6 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
 import readline from 'node:readline';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +15,8 @@ const PUBLIC = path.join(DASH, 'public');
 const RUNS_DIR = process.env.OTD_RUNS_DIR ? path.resolve(process.env.OTD_RUNS_DIR) : path.join(DASH, 'runs');
 const SKILLS_DIR = path.join(ROOT, '.claude', 'skills');
 const TRADER_DIR = path.join(ROOT, 'trader');
-// Test/dev overrides (env): OTD_CONFIG, OTD_RUNS_DIR, OTD_PORT, TRADER_PAPER_DIR (also passed through to paper.py).
+// Test/dev overrides (env): OTD_CONFIG, OTD_RUNS_DIR, OTD_PORT, TRADER_PAPER_DIR (also passed through to paper.py),
+// OTD_REPO_DIR (git checkout that dev mode merges into; default = project root), TRADER_MEMORY_DIR (default trader/memory).
 const CONFIG_PATH = process.env.OTD_CONFIG ? path.resolve(process.env.OTD_CONFIG) : path.join(DASH, 'config.json');
 const ROUTINES_PATH = path.join(DASH, 'routines.json');
 const BRAIN_PATH = path.join(DASH, 'master-brain.md');
@@ -22,12 +24,14 @@ const MCP_PATH = path.join(DASH, 'mcp.json');
 const TRADINGBOT_MD = path.join(DASH, 'tradingbot.md');
 const PAPER_PY = path.join(SKILLS_DIR, 'trader-paper', 'paper.py');
 const PAPER_DIR = process.env.TRADER_PAPER_DIR ? path.resolve(process.env.TRADER_PAPER_DIR) : path.join(TRADER_DIR, 'paper');
+const MEMORY_PY = path.join(SKILLS_DIR, 'trading-memory', 'memory.py');
+const MEMORY_DIR = process.env.TRADER_MEMORY_DIR ? path.resolve(process.env.TRADER_MEMORY_DIR) : path.join(TRADER_DIR, 'memory');
 const IS_WIN = process.platform === 'win32';
 const MAX_BODY = 64 * 1024;
 const FINAL = new Set(['done', 'error', 'stopped']);
 
 // ---------- config ----------
-const DEFAULT_TRADINGBOT = { enabled: false, model: 'tradingbot', provider: 'ollama', cycleMinutes: 15, cryptoCycleMinutes: 60, extendedCycleMinutes: 30, monitorSeconds: 60, escalationDailyLimit: 5, hermesBin: null };
+const DEFAULT_TRADINGBOT = { enabled: false, model: 'tradingbot', provider: 'ollama', cycleMinutes: 15, cryptoCycleMinutes: 60, extendedCycleMinutes: 30, monitorSeconds: 60, escalationDailyLimit: 5, hermesBin: null, devToolsets: 'terminal,file,skills,web', cycleTimeoutMinutes: 12, devTimeoutMinutes: 45 };
 const DEFAULT_CONFIG = { port: 4747, maxConcurrent: 4, model: null, lean: true, mcpAllow: ['mcp__playwright'], disallow: ['mcp__alpaca'], tradingbot: DEFAULT_TRADINGBOT };
 function writeConfig(cfg) {
   try { fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2) + '\n'); } catch (e) { console.error('write config', e.message); }
@@ -133,11 +137,10 @@ async function ollamaStatus() {
 
 // ---------- paper.py ----------
 const paperAccountExists = () => fs.existsSync(path.join(PAPER_DIR, 'account.json'));
-/** Runs paper.py with args (+ --json). Resolves {code, json, stdout, stderr, error}. Never rejects. */
-function runPaper(args, timeoutMs = 60000) {
-  if (!fs.existsSync(PAPER_PY)) return Promise.resolve({ code: null, json: null, stdout: '', stderr: '', error: 'paper.py not installed (.claude/skills/trader-paper/paper.py)' });
+/** Runs a stdlib Python tool with args (+ --json). Resolves {code, json, stdout, stderr, error}. Never rejects. */
+function runPy(script, args, timeoutMs = 60000) {
   return new Promise(resolve => {
-    execFile(PYTHON, [PAPER_PY, ...args, '--json'], { cwd: ROOT, env: childEnv, timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, out, errOut) => {
+    execFile(PYTHON, [script, ...args, '--json'], { cwd: ROOT, env: childEnv, timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, out, errOut) => {
       const stdout = String(out || ''); const stderr = String(errOut || '');
       let json = null;
       try { json = JSON.parse(stdout); } catch {
@@ -148,6 +151,16 @@ function runPaper(args, timeoutMs = 60000) {
       resolve({ code, json, stdout, stderr, error: err && code === null ? err.message : (code && !json ? trunc(stderr.trim() || stdout.trim() || `exit ${code}`, 2000) : null) });
     });
   });
+}
+/** Runs paper.py with args (+ --json). */
+function runPaper(args, timeoutMs = 60000) {
+  if (!fs.existsSync(PAPER_PY)) return Promise.resolve({ code: null, json: null, stdout: '', stderr: '', error: 'paper.py not installed (.claude/skills/trader-paper/paper.py)' });
+  return runPy(PAPER_PY, args, timeoutMs);
+}
+/** Runs trading-memory/memory.py with args (+ --json). */
+function runMemory(args, timeoutMs = 30000) {
+  if (!fs.existsSync(MEMORY_PY)) return Promise.resolve({ code: null, json: null, stdout: '', stderr: '', error: 'memory.py not installed (.claude/skills/trading-memory/memory.py)' });
+  return runPy(MEMORY_PY, args, timeoutMs);
 }
 
 // ---------- skills / routines ----------
@@ -358,7 +371,8 @@ function hermesArgs(st, job) {
   const tb = config.tradingbot || DEFAULT_TRADINGBOT;
   const args = ['chat'];
   if (job.resume) args.push('--resume', job.resume);
-  args.push('-q', job.prompt, '--quiet', '--format', 'stream-json', '-t', String(tb.toolsets || 'terminal,skills,web'), '--provider', String(st.run.provider || tb.provider), '-m', String(st.run.model || tb.model));
+  const toolsets = st.run.kind === 'hermes-dev' ? (tb.devToolsets || DEFAULT_TRADINGBOT.devToolsets) : (tb.toolsets || 'terminal,skills,web');
+  args.push('-q', job.prompt, '--quiet', '--format', 'stream-json', '-t', String(toolsets), '--provider', String(st.run.provider || tb.provider), '-m', String(st.run.model || tb.model));
   return args;
 }
 
@@ -381,12 +395,20 @@ function startProcess(st, job) {
       return;
     }
     args = hermesArgs(st, job);
+    if (st.run.kind === 'hermes-dev' && !fs.existsSync(DEV_WT)) {
+      emit(st, 'stderr', { text: `dev worktree missing: ${DEV_WT}` });
+      setStatus(st, 'error', { endedAt: nowIso() });
+      tradingbotChanged();
+      return;
+    }
   } else {
     cmd = CLAUDE.cmd; args = [...CLAUDE.pre, ...buildArgs(st, job.resume)]; shell = CLAUDE.shell;
   }
   let proc;
   try {
-    proc = spawn(cmd, args, { cwd: ROOT, env: childEnv, shell, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    // dev-mode Hermes works in its own git worktree (branch hermes/dev); everything else in the project root
+    const cwd = st.run.kind === 'hermes-dev' ? DEV_WT : ROOT;
+    proc = spawn(cmd, args, { cwd, env: childEnv, shell, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   } catch (e) {
     emit(st, 'stderr', { text: 'spawn failed: ' + e.message });
     setStatus(st, 'error', { endedAt: nowIso() });
@@ -395,6 +417,20 @@ function startProcess(st, job) {
   }
   st.proc = proc;
   st.run.endedAt = null;
+  st.timedOut = null;
+  if (isHermes) {
+    // wall-clock cap: a local model can loop (e.g. re-running paper.py status) long after its work is done
+    const tb = config.tradingbot || DEFAULT_TRADINGBOT;
+    const raw = st.run.kind === 'hermes-dev' ? (tb.devTimeoutMinutes ?? DEFAULT_TRADINGBOT.devTimeoutMinutes) : (tb.cycleTimeoutMinutes ?? DEFAULT_TRADINGBOT.cycleTimeoutMinutes);
+    const mins = Math.min(600, Math.max(1, Number(raw) || 12));
+    st.timeoutTimer = setTimeout(() => {
+      if (st.proc !== proc) return;
+      st.timedOut = mins; st.stopping = true;
+      emit(st, 'stderr', { text: `timeout after ${mins} min — stopping the run` });
+      killTree(proc);
+    }, mins * 60_000);
+    st.timeoutTimer.unref?.();
+  }
   setStatus(st, 'running');
   if (isHermes) tradingbotChanged();
   if (st.run.kind === 'skill' && !job.resume) detectSkill(st, st.run.skill);
@@ -425,6 +461,7 @@ function startProcess(st, job) {
   proc.on('error', e => emit(st, 'stderr', { text: 'process error: ' + e.message }));
   proc.on('close', code => {
     if (isHermes) flushHermesText(st);
+    if (st.timeoutTimer) { clearTimeout(st.timeoutTimer); st.timeoutTimer = null; }
     if (errBuf.trim()) emit(st, 'stderr', { text: trunc(errBuf, 4096) });
     st.proc = null;
     const endedAt = nowIso();
@@ -435,13 +472,14 @@ function startProcess(st, job) {
       st.run.costUsd = 0;
       emit(st, 'result', { text: st.run.result, costUsd: 0, durationMs: null, sessionId: st.run.sessionId, isError: false, tokens: null });
     }
-    if (st.stopping) setStatus(st, 'stopped', { endedAt });
+    if (st.stopping) setStatus(st, 'stopped', { endedAt, ...(st.timedOut ? { note: `timeout after ${st.timedOut} min` } : {}) });
     else if (st.gotResult && !st.resultError) setStatus(st, 'done', { endedAt });
     else {
       if (!st.gotResult) emit(st, 'stderr', { text: `${isHermes ? 'hermes' : 'claude'} exited with code ${code} without a result` });
       setStatus(st, 'error', { endedAt });
     }
     if (isHermes) tradingbotChanged();
+    if (st.run.kind === 'hermes-dev') broadcastGlobal({ type: 'dev' });
     pump();
   });
 }
@@ -629,6 +667,7 @@ function registerRun(run) {
 
 async function createRun(body) {
   if (body && typeof body === 'object' && body.kind === 'tradingbot') return createTradingbotRun({ source: 'user', prompt: body.prompt });
+  if (body && typeof body === 'object' && body.kind === 'hermes-dev') return createDevRun(body);
   const c = composeRun(body);
   const source = body.source == null || body.source === '' ? 'user' : body.source;
   if (!RUN_SOURCES.has(source)) throw bad(`unknown source: ${source}`);
@@ -649,7 +688,7 @@ let tbStarting = false;
 /** Starts a Hermes TradingBot cycle. opts: {source, prompt?(test override), mode?} */
 async function createTradingbotRun({ source = 'user', prompt, mode } = {}) {
   if (prompt != null && typeof prompt !== 'string') throw bad('prompt must be a string');
-  if (tbStarting || hermesRunning()) throw new HttpError(409, 'a TradingBot cycle is already running');
+  if (tbStarting || hermesRunning()) throw new HttpError(409, busyMessage());
   if (!resolveHermes()) throw new HttpError(503, 'Hermes is not installed (expected %LOCALAPPDATA%\\hermes\\bin\\hermes.exe, or set tradingbot.hermesBin in dashboard/config.json)');
   tbStarting = true;
   try {
@@ -659,11 +698,15 @@ async function createTradingbotRun({ source = 'user', prompt, mode } = {}) {
       let persona;
       try { persona = fs.readFileSync(TRADINGBOT_MD, 'utf8'); }
       catch { throw new HttpError(503, 'dashboard/tradingbot.md is missing — the TradingBot persona/procedure has not been written yet'); }
-      const [status, market] = await Promise.all([runPaper(['status']), getMarket(true)]);
+      const [status, market, memory] = await Promise.all([runPaper(['status']), getMarket(true), memoryDigestText()]);
       if (!mode) mode = marketMode(market);
+      const mission = activeMission();
       const ctx = {
-        now: nowIso(), dateNY: todayNY(), mode,
+        now: nowIso(), now_vancouver: new Date().toLocaleString('en-CA', { timeZone: 'America/Vancouver', hour12: false }) + ' PT', dateNY: todayNY(), mode,
         note: MODE_NOTE[mode] || '',
+        ...(mission ? { mission: { text: mission.text, expires: mission.expires } } : {}),
+        memory,
+        recent_paper_actions: readJsonlTail(path.join(PAPER_DIR, 'trades.jsonl'), 10),
         status: status.json ?? { error: status.error || 'paper.py status failed', exists: paperAccountExists() },
         market: market ?? { error: 'market status unavailable' },
         escalations: { today: escalationsToday(), limit: Number(config.tradingbot?.escalationDailyLimit ?? 5) },
@@ -671,13 +714,363 @@ async function createTradingbotRun({ source = 'user', prompt, mode } = {}) {
       text = persona + '\n\nCycle context:\n' + JSON.stringify(ctx, null, 2);
     }
     const tb = config.tradingbot || DEFAULT_TRADINGBOT;
-    const run = { id: newId(), kind: 'tradingbot', skill: null, routine: null, variation: null,
-      title: override ? 'TradingBot: ' + snippet(text, 50) : `TradingBot cycle${mode ? ' · ' + mode : ''}`, prompt: text,
+    const review = mode === 'review';
+    const run = { id: newId(), kind: 'tradingbot', skill: null, routine: null, variation: null, mode: mode || null, ...(review ? { reviewDate: todayNY() } : {}),
+      title: override ? 'TradingBot: ' + snippet(text, 50) : review ? `TradingBot daily review · ${todayNY()}` : `TradingBot cycle${mode ? ' · ' + mode : ''}`, prompt: text,
       engine: 'hermes', source: source === 'scheduler' ? 'scheduler' : 'user', model: String(tb.model), provider: String(tb.provider),
       status: 'queued', sessionId: null, createdAt: nowIso(), endedAt: null, costUsd: 0, durationMs: null, tokens: null, activeSkills: [], result: null };
     const st = registerRun(run);
     tbState.lastCycle = run.createdAt;
     enqueue(st, text, null);
+    return run;
+  } finally { tbStarting = false; }
+}
+
+function busyMessage() {
+  const cur = hermesRunning();
+  if (cur && cur.run.kind === 'hermes-dev') return 'a TradingBot dev run is active — wait for it to finish';
+  return 'a TradingBot cycle is already running';
+}
+
+// ---------- memory (trading-memory skill) ----------
+const NO_MEMORY = '(no memory yet)';
+async function memoryDigestText() {
+  if (!fs.existsSync(MEMORY_PY)) return NO_MEMORY;
+  const r = await runMemory(['digest']);
+  const text = r.json && typeof r.json.text === 'string' ? r.json.text.trim() : '';
+  if (!text && r.code !== 0) console.error('memory digest:', r.error || r.stderr.trim());
+  return text || NO_MEMORY;
+}
+async function memorySnapshot() {
+  const lessons = readJsonl(path.join(MEMORY_DIR, 'lessons.jsonl'))
+    .filter(l => l && typeof l === 'object')
+    .map((l, i) => ({ l, i }))
+    .sort((a, b) => String(b.l.last_seen || b.l.t || '').localeCompare(String(a.l.last_seen || a.l.t || '')) || b.i - a.i)
+    .slice(0, 200).map(x => x.l);
+  if (!fs.existsSync(MEMORY_PY)) return { installed: false, lessons, stats: null, digest: null };
+  const [stats, digest] = await Promise.all([runMemory(['stats']), runMemory(['digest'])]);
+  return {
+    installed: true, lessons,
+    stats: stats.json ?? null, digest: digest.json ?? null,
+    ...(stats.json && digest.json ? {} : { error: stats.error || digest.error || 'memory.py failed' }),
+  };
+}
+
+// ---------- mission (trader/mission.json) ----------
+const MISSION_PATH = process.env.TRADER_MISSION_FILE ? path.resolve(process.env.TRADER_MISSION_FILE) : path.join(TRADER_DIR, 'mission.json');
+function readMission() {
+  try { const m = JSON.parse(fs.readFileSync(MISSION_PATH, 'utf8')); return m && typeof m === 'object' && !Array.isArray(m) ? m : null; } catch { return null; }
+}
+function activeMission() {
+  const m = readMission();
+  if (!m || m.active !== true || typeof m.text !== 'string' || !m.text.trim()) return null;
+  const exp = Date.parse(m.expires);
+  if (!Number.isFinite(exp) || exp <= Date.now()) return null;
+  return m;
+}
+function missionSnapshot() {
+  const m = readMission();
+  const active = activeMission();
+  return { mission: m, active: !!active, expired: !!(m && m.active === true && !active) };
+}
+function writeMission(m) {
+  fs.mkdirSync(path.dirname(MISSION_PATH), { recursive: true });
+  const tmp = MISSION_PATH + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(m, null, 2) + '\n');
+  fs.renameSync(tmp, MISSION_PATH);
+}
+function updateMission(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('body must be a JSON object');
+  if (body.active === false) {
+    const m = readMission();
+    if (!m) throw new HttpError(404, 'no mission to end');
+    writeMission({ ...m, active: false, ended: nowIso() });
+  } else {
+    if (typeof body.text !== 'string' || !body.text.trim()) throw bad('text is required');
+    const text = body.text.trim();
+    if (text.length > 4000) throw bad('text must be at most 4000 characters');
+    if (typeof body.expires !== 'string' || !body.expires.trim()) throw bad('expires is required (ISO date-time)');
+    const exp = Date.parse(body.expires);
+    if (!Number.isFinite(exp)) throw bad('expires must be an ISO date-time');
+    if (exp <= Date.now()) throw bad('expires must be in the future');
+    if (exp > Date.now() + 30 * 86400_000) throw bad('expires must be within 30 days');
+    writeMission({ text, created: nowIso(), expires: new Date(exp).toISOString(), active: true });
+  }
+  broadcastGlobal({ type: 'mission' });
+  return missionSnapshot();
+}
+
+// ---------- one-shot scheduled cycles (config.tradingbot.scheduledAt) ----------
+const MAX_SCHEDULED = 10;
+function scheduledList() {
+  const raw = config.tradingbot?.scheduledAt;
+  return (Array.isArray(raw) ? raw : []).filter(x => typeof x === 'string' && Number.isFinite(Date.parse(x))).sort((a, b) => Date.parse(a) - Date.parse(b));
+}
+function saveScheduled(list) {
+  config.tradingbot = { ...DEFAULT_TRADINGBOT, ...(config.tradingbot || {}), scheduledAt: list };
+  writeConfig(config);
+}
+function scheduleCycle(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('body must be a JSON object');
+  const list = scheduledList();
+  if (body.cancel !== undefined) {
+    if (typeof body.cancel !== 'string') throw bad('cancel must be an ISO date-time from scheduledAt');
+    const t = Date.parse(body.cancel);
+    const next = list.filter(x => Date.parse(x) !== t);
+    if (next.length === list.length) throw new HttpError(404, 'no scheduled cycle at that time');
+    saveScheduled(next);
+  } else {
+    if (typeof body.at !== 'string' || !body.at.trim()) throw bad('at is required (ISO date-time)');
+    const t = Date.parse(body.at);
+    if (!Number.isFinite(t)) throw bad('at must be an ISO date-time');
+    if (t <= Date.now()) throw bad('at must be in the future');
+    if (t > Date.now() + 30 * 86400_000) throw bad('at must be within 30 days');
+    if (list.some(x => Date.parse(x) === t)) throw new HttpError(409, 'a cycle is already scheduled at that time');
+    if (list.length >= MAX_SCHEDULED) throw new HttpError(409, `at most ${MAX_SCHEDULED} scheduled cycles — cancel one first`);
+    saveScheduled([...list, new Date(t).toISOString()].sort((a, b) => Date.parse(a) - Date.parse(b)));
+  }
+  tradingbotChanged();
+  return { scheduledAt: scheduledList() };
+}
+
+// ---------- Hermes dev mode: git worktree on branch hermes/dev ----------
+// All git calls: execFile('git', [fixed args]) with a fixed cwd. Nothing from a request body reaches git or a shell.
+const REPO_DIR = process.env.OTD_REPO_DIR ? path.resolve(process.env.OTD_REPO_DIR) : ROOT;
+const DEV_WT = path.join(path.dirname(REPO_DIR), path.basename(REPO_DIR) + '-dev');
+const DEV_BRANCH = 'hermes/dev';
+const MAIN_BRANCH = 'main';
+const DEV_PREAMBLE = 'You are TradingBot in developer mode. Follow AGENTS.md exactly. Use graphify query first. Commit to hermes/dev with tests passing. Never touch main.';
+const DEV_LASTTEST_PATH = path.join(RUNS_DIR, 'dev-lasttest.json');
+const DIFF_CAP = 400 * 1024;
+const PROTECTED_PREFIXES = ['.claude/skills/trader-paper/'];
+const PROTECTED_FILES = new Set(['dashboard/tradingbot.md', 'dashboard/master-brain.md']);
+const GUARD_FILE = 'dashboard/server.mjs';
+const GUARD_RE = /ALLOWED_ORIGINS|ALLOWED_HOSTS|disallow/i; // also matches --disallowedTools
+const gitEnv = { ...childEnv, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' };
+let devBusy = null; // 'test' | 'merge' | 'discard'
+let devLastTest = (() => { try { return JSON.parse(fs.readFileSync(DEV_LASTTEST_PATH, 'utf8')); } catch { return null; } })();
+
+function git(args, cwd = REPO_DIR, timeout = 120000) {
+  return new Promise(resolve => {
+    execFile('git', ['-c', 'core.quotepath=off', ...args], { cwd, env: gitEnv, windowsHide: true, timeout, maxBuffer: 64 * 1024 * 1024 }, (err, out, errOut) => {
+      const code = err ? (typeof err.code === 'number' ? err.code : -1) : 0;
+      resolve({ code, stdout: String(out || ''), stderr: String(errOut || ''), error: err && code === -1 ? err.message : null });
+    });
+  });
+}
+async function gitOk(args, cwd = REPO_DIR) {
+  const r = await git(args, cwd);
+  if (r.code !== 0) throw new HttpError(500, `git ${args[0]} failed: ${trunc((r.stderr || r.stdout || r.error || '').trim(), 1500)}`);
+  return r.stdout;
+}
+const normPath = p => { const n = path.resolve(p).replace(/[\\/]+$/, ''); return IS_WIN ? n.toLowerCase() : n; };
+async function devWorktreeExists() {
+  if (!fs.existsSync(DEV_WT)) return false;
+  const r = await git(['worktree', 'list', '--porcelain']);
+  return r.code === 0 && r.stdout.split(/\r?\n/).some(l => l.startsWith('worktree ') && normPath(l.slice(9)) === normPath(DEV_WT));
+}
+const branchExists = async b => (await git(['rev-parse', '--verify', '--quiet', `refs/heads/${b}`])).code === 0;
+async function revParse(ref) { const r = await git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]); return r.code === 0 ? r.stdout.trim() : null; }
+async function devAheadBehind() {
+  const r = await git(['rev-list', '--left-right', '--count', `${MAIN_BRANCH}...${DEV_BRANCH}`]);
+  if (r.code !== 0) return { ahead: 0, behind: 0 };
+  const [behind, ahead] = r.stdout.trim().split(/\s+/).map(Number);
+  return { ahead: ahead || 0, behind: behind || 0 };
+}
+async function worktreeBranch() {
+  const r = await git(['rev-parse', '--abbrev-ref', 'HEAD'], DEV_WT);
+  return r.code === 0 ? r.stdout.trim() : null;
+}
+async function worktreeDirty() {
+  const r = await git(['status', '--porcelain', '--untracked-files=normal'], DEV_WT);
+  return r.code === 0 ? r.stdout.split(/\r?\n/).filter(Boolean).map(l => l.slice(3)) : [];
+}
+/** Create the worktree on first use; fast-forward hermes/dev to main when it has no unmerged commits. */
+async function ensureDevWorktree() {
+  if (!(await branchExists(MAIN_BRANCH))) throw new HttpError(500, `no '${MAIN_BRANCH}' branch in ${REPO_DIR}`);
+  if (!(await devWorktreeExists())) {
+    if (fs.existsSync(DEV_WT)) throw new HttpError(409, `${DEV_WT} exists but is not a worktree of this repo — move it away first`);
+    await git(['worktree', 'prune']);
+    if (await branchExists(DEV_BRANCH)) await gitOk(['worktree', 'add', DEV_WT, DEV_BRANCH]);
+    else await gitOk(['worktree', 'add', '-b', DEV_BRANCH, DEV_WT, MAIN_BRANCH]);
+  }
+  const wb = await worktreeBranch();
+  if (wb !== DEV_BRANCH) throw new HttpError(409, `the dev worktree is on '${wb}', not ${DEV_BRANCH} — switch it back first`);
+  const { ahead } = await devAheadBehind();
+  let synced = false;
+  if (ahead === 0) synced = (await git(['merge', '--ff-only', '--quiet', MAIN_BRANCH], DEV_WT)).code === 0;
+  return { synced, ahead };
+}
+function isProtectedPath(p) { return PROTECTED_FILES.has(p) || PROTECTED_PREFIXES.some(pre => p.startsWith(pre)); }
+/** Files changed on hermes/dev since it left main, with protected-path + guard-line detection. */
+async function devChanges() {
+  const range = `${MAIN_BRANCH}...${DEV_BRANCH}`;
+  const num = await git(['diff', '--numstat', '--no-renames', range]);
+  const files = [];
+  for (const line of num.stdout.split(/\r?\n/)) {
+    const m = /^(\S+)\t(\S+)\t(.+)$/.exec(line);
+    if (!m) continue;
+    files.push({ path: m[3], added: m[1] === '-' ? null : Number(m[1]), removed: m[2] === '-' ? null : Number(m[2]), binary: m[1] === '-', protected: isProtectedPath(m[3]) });
+  }
+  const guardLines = [];
+  const srv = files.find(f => f.path === GUARD_FILE);
+  if (srv) {
+    const d = await git(['diff', '-U0', '--no-renames', range, '--', GUARD_FILE]);
+    for (const l of d.stdout.split(/\r?\n/)) {
+      if ((l.startsWith('+') || l.startsWith('-')) && !l.startsWith('+++') && !l.startsWith('---') && GUARD_RE.test(l)) guardLines.push(trunc(l, 300));
+    }
+    if (guardLines.length) { srv.protected = true; srv.reason = 'changes Origin/Host guards or the tool block (disallow)'; }
+  }
+  for (const f of files) if (f.protected && !f.reason) f.reason = 'safety-critical path — needs typed confirmation';
+  const protectedFiles = files.filter(f => f.protected).map(f => f.path);
+  return { files, guardLines, protectedFiles, protectedTouched: protectedFiles.length > 0 };
+}
+const devRunActive = () => [...runs.values()].find(s => s.run.kind === 'hermes-dev' && (s.proc || s.run.status === 'queued' || s.run.status === 'running')) || null;
+function lastTestView(head) {
+  if (!devLastTest) return null;
+  return { ok: !!devLastTest.ok, output: devLastTest.output, at: devLastTest.at, sha: devLastTest.sha, dirty: !!devLastTest.dirty, current: !!head && devLastTest.sha === head };
+}
+async function devInfo() {
+  const [exists, hasBranch] = await Promise.all([devWorktreeExists(), branchExists(DEV_BRANCH)]);
+  const cur = devRunActive();
+  const out = { worktree: DEV_WT, branch: DEV_BRANCH, main: MAIN_BRANCH, repo: REPO_DIR, exists, branchExists: hasBranch,
+    head: null, mainHead: null, ahead: 0, behind: 0, commits: [], diffstat: '', files: [], protectedTouched: false, protectedFiles: [], guardLines: [],
+    dirty: [], worktreeBranch: null, lastTest: null, testsPassForHead: false, busy: devBusy, runId: cur ? cur.run.id : null, running: !!cur };
+  if (!hasBranch) { out.lastTest = lastTestView(null); return out; }
+  const [head, mainHead, ab] = await Promise.all([revParse(DEV_BRANCH), revParse(MAIN_BRANCH), devAheadBehind()]);
+  Object.assign(out, { head, mainHead, ahead: ab.ahead, behind: ab.behind });
+  const [log, stat, ch] = await Promise.all([
+    git(['log', '--no-color', '--max-count=100', '--format=%H%x1f%s%x1f%cI', `${MAIN_BRANCH}..${DEV_BRANCH}`]),
+    git(['diff', '--stat', '--no-color', '--no-renames', `${MAIN_BRANCH}...${DEV_BRANCH}`]),
+    devChanges(),
+  ]);
+  out.commits = log.stdout.split(/\r?\n/).filter(Boolean).map(l => { const [sha, subject, date] = l.split('\x1f'); return { sha, subject, date }; });
+  out.diffstat = trunc(stat.stdout.trim(), 20000);
+  Object.assign(out, ch);
+  if (exists) { [out.dirty, out.worktreeBranch] = await Promise.all([worktreeDirty(), worktreeBranch()]); }
+  out.lastTest = lastTestView(head);
+  out.testsPassForHead = !!(out.lastTest && out.lastTest.ok && out.lastTest.current && !out.lastTest.dirty);
+  return out;
+}
+async function devDiff() {
+  if (!(await branchExists(DEV_BRANCH))) return '';
+  const r = await git(['diff', '--no-color', '--no-renames', `${MAIN_BRANCH}...${DEV_BRANCH}`]);
+  if (r.code !== 0) throw new HttpError(500, 'git diff failed: ' + trunc(r.stderr.trim(), 1000));
+  return r.stdout.length > DIFF_CAP ? r.stdout.slice(0, DIFF_CAP) + `\n…[diff truncated at ${DIFF_CAP / 1024}KB]\n` : r.stdout;
+}
+function runStep(cmd, args, cwd, env) {
+  return new Promise(resolve => {
+    execFile(cmd, args, { cwd, env, windowsHide: true, timeout: 5 * 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, out, errOut) => {
+      const code = err ? (typeof err.code === 'number' ? err.code : -1) : 0;
+      const text = (String(out || '') + String(errOut || '')).trim() + (err && code === -1 ? '\n' + err.message : '');
+      resolve({ code, text });
+    });
+  });
+}
+async function devGuardIdle(what) {
+  if (devBusy) throw new HttpError(409, `dev ${devBusy} already in progress`);
+  if (devRunActive()) throw new HttpError(409, `a dev run is active — wait for it to finish before you ${what}`);
+  if (!(await devWorktreeExists())) throw new HttpError(409, 'no dev worktree yet — start a dev run first');
+}
+async function runDevTests() {
+  await devGuardIdle('run tests');
+  devBusy = 'test'; broadcastGlobal({ type: 'dev' });
+  try {
+    const sha = (await gitOk(['rev-parse', 'HEAD'], DEV_WT)).trim();
+    const dirty = await worktreeDirty();
+    // tests never touch the real trader/ data
+    const env = { ...childEnv, TRADER_PAPER_DIR: path.join(os.tmpdir(), 'otd-devtest-paper'), TRADER_MEMORY_DIR: path.join(os.tmpdir(), 'otd-devtest-memory') };
+    const steps = [
+      [PYTHON, ['-m', 'unittest', 'discover', '-s', '.claude/skills/trader-paper', '-p', 'test_*.py']],
+      [PYTHON, ['.claude/skills/trading-sim/test_sim.py']],
+    ];
+    if (fs.existsSync(path.join(DEV_WT, '.claude', 'skills', 'trading-memory', 'test_memory.py'))) steps.push([PYTHON, ['.claude/skills/trading-memory/test_memory.py']]);
+    const jsFiles = ['dashboard/server.mjs'];
+    try { for (const f of fs.readdirSync(path.join(DEV_WT, 'dashboard', 'public')).sort()) if (f.endsWith('.js')) jsFiles.push('dashboard/public/' + f); } catch {}
+    for (const f of jsFiles) steps.push([process.execPath, ['--check', f]]);
+    const parts = []; let ok = true;
+    for (const [cmd, args] of steps) {
+      const label = (cmd === process.execPath ? 'node' : cmd === PYTHON ? 'python3' : cmd) + ' ' + args.join(' ');
+      const r = await runStep(cmd, args, DEV_WT, env);
+      if (r.code !== 0) ok = false;
+      parts.push(`$ ${label}\n${trunc(r.text, 100_000)}\n[${r.code === 0 ? 'ok' : 'FAILED, exit ' + r.code}]`);
+    }
+    if (dirty.length) parts.push(`note: the worktree has uncommitted changes (${dirty.length} file${dirty.length === 1 ? '' : 's'}) — these results do not count for merging; ask TradingBot to commit.`);
+    devLastTest = { sha, ok, dirty: dirty.length > 0, output: trunc(parts.join('\n\n'), 400_000), at: nowIso() };
+    try { fs.writeFileSync(DEV_LASTTEST_PATH, JSON.stringify(devLastTest)); } catch (e) { console.error('dev-lasttest', e.message); }
+    return { ok, sha, dirty: dirty.length > 0, output: devLastTest.output, at: devLastTest.at };
+  } finally { devBusy = null; broadcastGlobal({ type: 'dev' }); }
+}
+function graphifyUpdate(cwd) {
+  return new Promise(resolve => {
+    execFile('graphify', ['update', '.'], { cwd, env: childEnv, windowsHide: true, timeout: 5 * 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, out, errOut) => {
+      resolve(err ? { ok: false, error: trunc((String(errOut || '') || err.message).trim(), 500) } : { ok: true });
+    });
+  });
+}
+async function mergeDev(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('body must be a JSON object');
+  await devGuardIdle('merge');
+  devBusy = 'merge';
+  try {
+    const head = await revParse(DEV_BRANCH);
+    if (!head) throw new HttpError(409, `no ${DEV_BRANCH} branch`);
+    const { ahead } = await devAheadBehind();
+    if (ahead === 0) throw new HttpError(409, `nothing to merge — ${DEV_BRANCH} has no commits that are not on ${MAIN_BRANCH}`);
+    const lt = lastTestView(head);
+    if (!lt || !lt.ok || !lt.current || lt.dirty) throw new HttpError(409, 'run tests first — the last passing test run must be for the current hermes/dev HEAD with a clean worktree');
+    const ch = await devChanges();
+    if (ch.protectedTouched && body.confirm !== 'PROTECTED') {
+      const e = new HttpError(409, `protected paths changed — send confirm:"PROTECTED" to merge: ${ch.protectedFiles.join(', ')}`);
+      e.extra = { protectedFiles: ch.protectedFiles, guardLines: ch.guardLines };
+      throw e;
+    }
+    const cur = (await gitOk(['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+    if (cur !== MAIN_BRANCH) throw new HttpError(409, `the main checkout is on '${cur}', not ${MAIN_BRANCH}`);
+    if ((await git(['merge-base', '--is-ancestor', MAIN_BRANCH, DEV_BRANCH])).code !== 0) throw new HttpError(409, 'rebase needed — ask TradingBot to rebase hermes/dev onto main');
+    const r = await git(['merge', '--ff-only', DEV_BRANCH]);
+    if (r.code !== 0) throw new HttpError(409, 'merge failed (fast-forward only): ' + trunc((r.stderr || r.stdout).trim(), 1500));
+    const merged = (await gitOk(['rev-parse', 'HEAD'])).trim();
+    const graphify = await graphifyUpdate(REPO_DIR);
+    const restartRequired = ch.files.some(f => f.path === GUARD_FILE);
+    broadcastGlobal({ type: 'dev', merged: true, restartRequired });
+    return { ok: true, merged, files: ch.files.map(f => f.path), protectedFiles: ch.protectedFiles, restartRequired, graphify };
+  } finally { devBusy = null; broadcastGlobal({ type: 'dev' }); }
+}
+async function discardDev(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('body must be a JSON object');
+  if (body.confirm !== 'DISCARD') throw new HttpError(409, 'send confirm:"DISCARD" to throw away everything on hermes/dev');
+  await devGuardIdle('discard');
+  devBusy = 'discard';
+  try {
+    // only ever reset inside the dev worktree, and only when it really is the hermes/dev worktree
+    const top = (await gitOk(['rev-parse', '--show-toplevel'], DEV_WT)).trim();
+    if (normPath(top) !== normPath(DEV_WT) || normPath(top) === normPath(REPO_DIR)) throw new HttpError(500, 'refusing to reset: worktree path mismatch');
+    const wb = await worktreeBranch();
+    if (wb !== DEV_BRANCH) throw new HttpError(409, `the dev worktree is on '${wb}', not ${DEV_BRANCH}`);
+    await gitOk(['reset', '--hard', '--quiet', MAIN_BRANCH], DEV_WT);
+    return { ok: true, head: await revParse(DEV_BRANCH) };
+  } finally { devBusy = null; broadcastGlobal({ type: 'dev' }); }
+}
+async function createDevRun(body) {
+  if (body.prompt != null && typeof body.prompt !== 'string') throw bad('prompt must be a string');
+  const prompt = (body.prompt || '').trim();
+  if (!prompt) throw bad('prompt is required — tell TradingBot what to build');
+  if (prompt.length > 20000) throw bad('prompt too long (max 20000 characters)');
+  if (tbStarting || hermesRunning()) throw new HttpError(409, busyMessage());
+  if (devBusy) throw new HttpError(409, `dev ${devBusy} in progress — try again in a moment`);
+  if (!resolveHermes()) throw new HttpError(503, 'Hermes is not installed (expected %LOCALAPPDATA%\\hermes\\bin\\hermes.exe, or set tradingbot.hermesBin in dashboard/config.json)');
+  tbStarting = true;
+  try {
+    await ensureDevWorktree();
+    const text = `${DEV_PREAMBLE}\n\nYou are working in the git worktree ${DEV_WT} on branch ${DEV_BRANCH}.\n\nTask from the human:\n${prompt}`;
+    const tb = config.tradingbot || DEFAULT_TRADINGBOT;
+    const run = { id: newId(), kind: 'hermes-dev', skill: null, routine: null, variation: null, title: 'Dev: ' + snippet(prompt, 50), prompt: text,
+      engine: 'hermes', source: 'user', model: String(tb.model), provider: String(tb.provider),
+      status: 'queued', sessionId: null, createdAt: nowIso(), endedAt: null, costUsd: 0, durationMs: null, tokens: null, activeSkills: [], result: null };
+    const st = registerRun(run);
+    enqueue(st, text, null);
+    broadcastGlobal({ type: 'dev' });
     return run;
   } finally { tbStarting = false; }
 }
@@ -688,7 +1081,7 @@ function replyRun(st, body) {
   if (st.run.status === 'running' || st.run.status === 'queued') throw new HttpError(409, 'run is still active');
   if (!st.run.sessionId) throw bad('run has no session to resume');
   if (st.run.engine === 'hermes') {
-    if (tbStarting || hermesRunning()) throw new HttpError(409, 'a TradingBot cycle is already running');
+    if (tbStarting || hermesRunning()) throw new HttpError(409, busyMessage());
     if (!resolveHermes()) throw new HttpError(503, 'Hermes is not installed');
   }
   emit(st, 'user', { text: message });
@@ -727,6 +1120,7 @@ const MODE_NOTE = {
   full: 'US regular session is open.',
   extended: 'US extended session (pre-market/after-hours): stocks/ETFs may trade as SWING (pre-market also allows day) at extended-hours prices with 0.25% slippage; options are closed; crypto open. Liquidity is thin — prefer SPY/QQQ/large caps and smaller size.',
   'crypto-only': 'US market is closed (overnight/weekend/holiday): crypto only this cycle (stocks/options will be rejected by the broker).',
+  review: 'Daily review: no new trades; review today\'s trades, write lessons, promote recurring ones, report what you learned.',
 };
 
 // ---------- paper desk ----------
@@ -735,6 +1129,13 @@ function readJsonl(file) {
   try { raw = fs.readFileSync(file, 'utf8'); } catch { return []; }
   const out = [];
   for (const l of raw.split('\n')) { if (!l.trim()) continue; try { out.push(JSON.parse(l)); } catch {} }
+  return out;
+}
+function readJsonlTail(file, n) {
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch { return []; }
+  const out = [];
+  for (const l of raw.split('\n').filter(x => x.trim()).slice(-n)) { try { out.push(JSON.parse(l)); } catch {} }
   return out;
 }
 function downsample(arr, max) {
@@ -806,7 +1207,7 @@ function tradingbotSnapshot() {
   const cur = hermesRunning();
   const last = lastTradingbotRun();
   return { enabled: !!tb.enabled, model: tb.model, provider: tb.provider, cycleMinutes: tb.cycleMinutes, cryptoCycleMinutes: tb.cryptoCycleMinutes,
-    monitorSeconds: tb.monitorSeconds, running: !!cur || tbStarting, runId: cur ? cur.run.id : null,
+    monitorSeconds: tb.monitorSeconds, running: !!cur || tbStarting, runId: cur ? cur.run.id : null, runKind: cur ? cur.run.kind : null, scheduledAt: scheduledList(),
     lastCycle: last ? last.createdAt : tbState.lastCycle, lastCycleRunId: last ? last.id : null, lastCycleStatus: last ? last.status : null,
     nextCycle: tb.enabled ? tbState.nextCycle : null, mode: tbState.mode, note: tbState.note,
     escalationsToday: escalationsToday(), escalationDailyLimit: Number(tb.escalationDailyLimit) };
@@ -819,13 +1220,59 @@ function tradingbotChanged(force = true) {
   lastTbBroadcast = s;
   broadcastGlobal({ type: 'tradingbot', state });
 }
+// ---- daily review: once per US market day, after the close (internal logic in America/New_York) ----
+const calCache = new Map();
+const CAL_PY = 'import sys, json; sys.path.insert(0, sys.argv[1]); import paper, datetime; d = datetime.date.fromisoformat(sys.argv[2]); print(json.dumps({"trading_day": bool(paper.trading_day(d)), "early_close": d.isoformat() in paper.NYSE_EARLY_CLOSE}))';
+function marketDay(date) {
+  if (calCache.has(date)) return Promise.resolve(calCache.get(date));
+  return new Promise(resolve => {
+    execFile(PYTHON, ['-c', CAL_PY, path.dirname(PAPER_PY), date], { cwd: ROOT, env: childEnv, timeout: 20000, windowsHide: true }, (err, out) => {
+      let v = null;
+      try { v = JSON.parse(String(out || '').trim()); } catch {}
+      if (v && typeof v.trading_day === 'boolean') calCache.set(date, v);
+      else { const wd = new Date(date + 'T12:00:00Z').getUTCDay(); v = { trading_day: wd >= 1 && wd <= 5, early_close: false, fallback: true }; }
+      resolve(v);
+    });
+  });
+}
+function nyMinutes(d = new Date()) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).map(x => [x.type, x.value]));
+  return Number(p.hour) * 60 + Number(p.minute);
+}
+// human-facing times are Vancouver time (PT)
+function fmtPT(iso) {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return String(iso);
+  return new Intl.DateTimeFormat('en-US', { timeZone: 'America/Vancouver', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(t)) + ' PT';
+}
+const reviewRunFor = date => [...runs.values()].some(({ run }) => run.kind === 'tradingbot' && run.mode === 'review' && run.reviewDate === date);
+async function reviewDue(market) {
+  const date = todayNY();
+  if (reviewRunFor(date)) return false;
+  if (!market || market.session === 'regular' || market.session === 'pre') return false;
+  const nc = market.next_close ? Date.parse(market.next_close) : NaN;
+  if (Number.isFinite(nc) && nc > Date.now() && nyDate(nc) === date) return false; // today's close is still ahead
+  const cal = await marketDay(date);
+  if (!cal.trading_day) return false;
+  const closeMin = (cal.early_close || market.early_close === true ? 13 * 60 : 16 * 60) + 20;
+  return nyMinutes() >= closeMin;
+}
+
 let schedBusy = false;
 async function schedulerTick() {
   const tb = config.tradingbot || DEFAULT_TRADINGBOT;
-  if (!tb.enabled) { tbState.nextCycle = null; tradingbotChanged(false); return; }
   if (schedBusy) return;
   schedBusy = true;
   try {
+    // one-shot cycles the human scheduled run even when the regular schedule is off
+    const due = scheduledList().filter(x => Date.parse(x) <= Date.now());
+    if (due.length && !hermesRunning() && !tbStarting) {
+      saveScheduled(scheduledList().filter(x => Date.parse(x) > Date.now())); // one cycle covers every overdue entry
+      try { await createTradingbotRun({ source: 'scheduler' }); tbState.note = null; }
+      catch (e) { tbState.note = `scheduled cycle (${fmtPT(due[0])}) skipped: ${e.message}`; }
+      return;
+    }
+    if (!tb.enabled) { tbState.nextCycle = null; return; }
     const market = await getMarket();
     tbState.mode = marketMode(market);
     const minutes = { full: tb.cycleMinutes, extended: tb.extendedCycleMinutes ?? 30, 'crypto-only': tb.cryptoCycleMinutes }[tbState.mode];
@@ -834,12 +1281,15 @@ async function schedulerTick() {
     const lastT = last ? Date.parse(last.createdAt) : 0;
     const next = lastT ? lastT + intervalMin * 60_000 : Date.now();
     tbState.nextCycle = new Date(Math.max(next, Date.now())).toISOString();
-    if (hermesRunning() || tbStarting || Date.now() < next) { tbState.note = null; return; }
+    // the no-overlap lock covers trading cycles and dev runs alike (both are Hermes)
+    if (hermesRunning() || tbStarting) { tbState.note = null; return; }
+    const review = await reviewDue(market);
+    if (!review && Date.now() < next) { tbState.note = null; return; }
     if (!paperAccountExists()) { tbState.note = 'no paper account — initialise one on the Paper Desk'; return; }
     if (!resolveHermes()) { tbState.note = 'Hermes not installed'; return; }
     if (!fs.existsSync(TRADINGBOT_MD)) { tbState.note = 'dashboard/tradingbot.md missing'; return; }
     tbState.note = null;
-    await createTradingbotRun({ source: 'scheduler', mode: tbState.mode });
+    await createTradingbotRun({ source: 'scheduler', mode: review ? 'review' : tbState.mode });
   } catch (e) {
     tbState.note = 'scheduler: ' + e.message;
   } finally {
@@ -888,13 +1338,15 @@ function computeUsage() {
   const bucket = () => ({ claude: { costUsd: 0, tokens: ZERO_TOK(), runs: 0 }, hermes: { tokens: ZERO_TOK(), runs: 0, costUsd: 0 } });
   const all = bucket(); const today = bucket();
   const byDay = new Map(); const byKind = new Map();
-  const todayStr = todayNY();
+  // usage is human-facing: days are Vancouver (PT) calendar days
+  const ptDate = d => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Vancouver', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(d));
+  const todayStr = ptDate(Date.now());
   const round = x => Math.round(x * 1e6) / 1e6;
   for (const { run } of runs.values()) {
     const engine = run.engine === 'hermes' ? 'hermes' : 'claude';
     const cost = engine === 'claude' && typeof run.costUsd === 'number' ? run.costUsd : 0;
     const tok = run.tokens && typeof run.tokens === 'object' ? run.tokens : null;
-    const day = run.createdAt ? nyDate(run.createdAt) : 'unknown';
+    const day = run.createdAt ? ptDate(run.createdAt) : 'unknown';
     for (const b of day === todayStr ? [all, today] : [all]) {
       const e = b[engine];
       e.runs++; e.costUsd += cost;
@@ -1048,7 +1500,20 @@ async function handle(req, res) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('body must be a JSON object');
     return sendJson(res, 200, await createTradingbotRun({ source: 'user', prompt: body.prompt }));
   }
+  if (m === 'POST' && p === '/api/tradingbot/schedule') return sendJson(res, 200, scheduleCycle(await readBody(req)));
   if (m === 'GET' && p === '/api/usage') return sendJson(res, 200, computeUsage());
+  if (m === 'GET' && p === '/api/memory') return sendJson(res, 200, await memorySnapshot());
+  if (m === 'GET' && p === '/api/mission') return sendJson(res, 200, missionSnapshot());
+  if (m === 'POST' && p === '/api/mission') return sendJson(res, 200, updateMission(await readBody(req)));
+  if (m === 'GET' && p === '/api/dev') return sendJson(res, 200, await devInfo());
+  if (m === 'GET' && p === '/api/dev/diff') {
+    const text = await devDiff();
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    return res.end(text);
+  }
+  if (m === 'POST' && p === '/api/dev/test') { await readBody(req); return sendJson(res, 200, await runDevTests()); }
+  if (m === 'POST' && p === '/api/dev/merge') return sendJson(res, 200, await mergeDev(await readBody(req)));
+  if (m === 'POST' && p === '/api/dev/discard') return sendJson(res, 200, await discardDev(await readBody(req)));
   if (m === 'GET' && p === '/api/events') {
     openSse(req, res);
     globalSubs.add(res);
@@ -1085,7 +1550,7 @@ const server = http.createServer((req, res) => {
   handle(req, res).catch(e => {
     const code = e instanceof HttpError ? e.code : 500;
     if (code === 500) console.error(e);
-    if (!res.headersSent) sendJson(res, code, { error: e.message || 'error' });
+    if (!res.headersSent) sendJson(res, code, { ...(e.extra || {}), error: e.message || 'error' });
     else { try { res.end(); } catch {} }
   });
 });

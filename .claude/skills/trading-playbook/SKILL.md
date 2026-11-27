@@ -48,8 +48,9 @@ python3 .claude/skills/ask-master-brain/ask.py "question"   # escalation, daily 
 
 ## Hard constraints (never break, never argue with)
 
-1. Paper account, started at $500. Cash only: no margin, no shorting, no
-   futures fills. Bearish view = buy a long put (options) or stay flat.
+1. Paper account, started at $500. Cash only: no margin, no futures fills.
+   Bearish view = stay flat, buy a long put, or (very high confidence only) a
+   stock/ETF short under the strict rules in "Short selling" below.
 2. Every buy has a stop. Max loss per trade = 15% of the position's value:
    `(entry - stop) / entry <= 0.15`. For long options this is 15% of the
    PREMIUM. The broker rejects anything wider (exit code 2).
@@ -177,8 +178,9 @@ More trades are fine if each passes the normal TAKE gate.
    rest below the prior swing low (swing/crypto) or prior 5m bar low (day).
 3. Time stop: if the trade has not moved +0.5R within its planned horizon,
    exit. Dead money ties up the 5 slots and the 50% cap.
-4. Never average down. Never move a stop lower. Never re-enter the same
-   symbol the same day after a stop-out unless a NEW setup triggers.
+4. Never average down. Never loosen a stop (long: never lower; short: never
+   higher). Never re-enter the same symbol the same day after a stop-out
+   unless a NEW setup triggers.
 
 ## When NOT to trade (any one = stand aside)
 
@@ -227,3 +229,53 @@ Max 1 escalation per cycle.
 Weekly: `trades --limit 50 --json` → win rate, avg win R, avg loss R,
 expectancy = win% * avgWinR - loss% * avgLossR. If expectancy < 0 over 20+
 trades in a strategy, stop trading that strategy and escalate for review.
+
+## Short selling (very high confidence only)
+
+The owner allows shorts only when confidence is very high. Default answer: no short.
+Broker limits (code): stocks/ETFs only, regular session only, max 2 shorts open,
+<= 20% of equity each, stop <= 15% ABOVE the fill, 100% cash collateral.
+
+Consider a short ONLY if ALL hold:
+- Clear downtrend or breakdown: price below support / prior day low / 20-day
+  closing low, lower highs and lower lows (daily for swing, 5m for day).
+- Weak relative strength: down more than SPY today and over 5-20 days.
+- The negative catalyst is already public (guidance cut, downgrade, failed
+  breakout on news) - never short ahead of an unknown.
+Never short: into earnings or a scheduled event inside the hold, meme names,
+high short interest or low float (squeeze risk), price < $10, or against a
+strong SPY uptrend (SPY above a rising 20-day average and green today).
+
+Commands (stop ABOVE entry, target BELOW):
+```bash
+python3 .claude/skills/trading-sim/sim.py trade SYM --side short --entry E --stop S --target T --horizon day|Nd --type stock --json
+python3 .claude/skills/trader-paper/paper.py short SYM --dollars D --stop S --target T --strategy day|swing --reason "..."
+python3 .claude/skills/trader-paper/paper.py cover SYM --reason "..."
+```
+- Gate: `--side short` uses the STRICT gate (ev_r >= 0.30 in both methods,
+  p_stop_first <= 0.35, cvar95 <= 10). Verdict TAKE is mandatory; no relaxed
+  or quota gate ever applies to a short.
+- Size: HALF of a long - risk 1% of equity; `stop_pct = (stop - entry) / entry`;
+  `dollars = risk / stop_pct`, capped at 20% of equity.
+- Reason quotes sim numbers: `"breakdown SYM short; sim ev_r b=0.36 g=0.31 p_stop=0.30 cvar95=4.2%; risk $4.90 (1.0% eq)"`.
+- Manage: at +1R move the stop DOWN to entry; trail above the prior swing
+  high; cover on a reclaim of the broken level, a time stop, or any squeeze.
+- R for a short = (entry - exit) / (stop - entry). Tag every short lesson
+  `--tags short`.
+
+## Learning loop (skill `trading-memory`)
+
+A mistake you do not write down, you repeat. Every cycle:
+1. Read `memory` in the cycle context first. `AVOID` setup/strategy (>= 5 trades,
+   negative expectancy) = do not trade it. `FAVOR` = prefer it. Active
+   rules-of-thumb are rules. Cite the lesson id in the buy reason when one applies.
+2. After managing positions: `python3 .claude/skills/trading-memory/memory.py review --json`,
+   then ONE lesson per closed trade:
+   `python3 .claude/skills/trading-memory/memory.py add --kind mistake|lesson|pattern --trade-id ID --setup S --text "..."`
+   Text = what happened (R, trigger) + why, against the sim numbers (p_stop, ev_r)
+   + what to do differently. `mistake` = a rule/process broke or the stop was badly placed.
+3. Same lesson again → reuse the exact wording; repeats raise its count. Lessons
+   seen >= 3 times get promoted (`memory.py promote --id ID`) into rules-of-thumb.
+4. Daily review (after the close): `memory.py stats` → which setups earn, which bleed,
+   where the sim was too optimistic. Start every buy reason with the setup name so
+   stats can group it.

@@ -85,6 +85,18 @@ use these proxies for 1x daily ATR: index ETFs 1.2%, mega caps 2%,
 high-beta tech 3.5%, small/mid momentum 5%. Check the sim's
 `max_adverse_pct_p95`: if it exceeds your stop by 2x, the stop is in noise.
 
+### E. `breakdown_short` — 20-day closing-low breakdown (very high confidence only)
+- Rules, limits and banned names: playbook "Short selling". Only when SPY is
+  below its 20-day average (never against a strong SPY uptrend) and SYM
+  underperformed SPY over 5-20 days, after a public negative catalyst.
+- Close below the 20-day closing low / key support, lower highs; no earnings
+  or event inside the hold; not meme, high short interest or low float.
+- Stop above the broken level or last lower high (3-8%, <= 15%); target >= 2R below.
+- Gate: `python3 .claude/skills/trading-sim/sim.py trade SYM --side short --entry E --stop S --target T --horizon 5d --type stock --json` (strict, TAKE mandatory).
+- `python3 .claude/skills/trader-paper/paper.py short SYM --dollars D --stop S --target T --strategy swing --reason "breakdown_short SYM; sim ..."`;
+  HALF size (risk 1%), <= 20% equity. Cover (`paper.py cover SYM --reason "..."`)
+  on a daily close back above the level. Stops only move DOWN.
+
 ## Plan → gate → size → buy
 
 1. Stop distance: normal 3-8%. Hard swing max 10% (gap buffer inside the

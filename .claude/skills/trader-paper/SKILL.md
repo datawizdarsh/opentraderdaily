@@ -39,6 +39,9 @@ cannot turn it off:
   1.785 or higher).
 - `modify` can only **raise** a stop (tighten). A lower stop is rejected.
 - Editing `account.json` cannot raise the cap: the code clamps it to 15.
+- **Shorts mirror it:** a short with no `--stop` is rejected; the stop must be
+  ABOVE the short fill (quote -0.05%) and at most 15% above it; `modify` can
+  only LOWER a short's stop.
 - A stop can still gap (price opens far below it). `monitor` then sells at
   the current price and records `gap:true`. That is why you also size
   small: see below.
@@ -49,6 +52,7 @@ cannot turn it off:
 | --- | --- | --- |
 | `max_position_pct` | 50 | one position costs at most 50% of equity |
 | `max_open_positions` | 5 | a 6th buy is rejected |
+| shorts | `max_short_positions` 2, `max_short_position_pct` 20 | stocks/ETFs only, regular session only (short and cover), 100% of the short's value reserved from cash as collateral; counts toward `max_open_positions`; can't short what you hold long or buy what you hold short |
 | `cash_only` | true | cost must fit in cash; no margin, no shorting, no futures fills |
 | `daily_loss_limit_pct` | 10 | day P&L at or below -10% blocks new buys for the rest of the NY day (sells/stops still work) |
 | `max_account_loss_pct` | 10 | equity at or below start x 0.90 ($450 on $500) **halts the account**: every buy rejected, sticky until a human resets it |
@@ -78,6 +82,19 @@ Only buy on `"verdict": "TAKE"`, and the buy's `--reason` must quote the sim
 numbers, e.g. `--reason "sim TAKE: ev_r 0.32 (boot) / 0.21 (gbm), p_stop 0.38, cvar95 9.1%; pullback to 20dma"`.
 A `SKIP` means no trade.
 
+## Shorting: only when confidence is very high
+
+The user allows shorts only on very high confidence: a `/trading-sim trade`
+TAKE with a clearly positive edge in both methods, a clear downtrend or
+breakdown, and no squeeze risk (heavy short interest, earnings, big news
+pending). When in doubt, do not short; ask `/ask-master-brain` first. Losses
+on a short are unlimited in theory, which is exactly why the stop is
+mandatory and capped at 15% above the fill. `monitor` covers at the stop
+(also pre/post, at extended prices), at the target, and flattens `day`
+shorts at 15:55 ET. The daily loss limit and the account halt block new
+shorts; covers are never blocked. In trades.jsonl the opening fill is
+`side:"short"` and the close is `side:"cover"`, both with `position_side:"short"`.
+
 ## Sizing under the 15% rule
 
 1. Pick the stop from the chart (support, ATR), then check it is within 15%
@@ -100,6 +117,8 @@ python3 "${CLAUDE_SKILL_DIR}/paper.py" buy SPY --dollars 100 --stop 690 --target
 python3 "${CLAUDE_SKILL_DIR}/paper.py" buy BTC-USD --dollars 50 --stop 54000 --strategy crypto --reason "sim TAKE: ..." --quota
 python3 "${CLAUDE_SKILL_DIR}/paper.py" buy AAPL261218C00200000 --qty 1 --stop 1.80 --strategy options --reason "..."
 python3 "${CLAUDE_SKILL_DIR}/paper.py" sell SPY [--qty 0.5] --reason "target reached early" --json
+python3 "${CLAUDE_SKILL_DIR}/paper.py" short SPY --dollars 60 --stop 760 --target 700 --strategy swing --reason "sim TAKE: ..." --json
+python3 "${CLAUDE_SKILL_DIR}/paper.py" cover SPY [--qty 0.05] --reason "target reached early" --json
 python3 "${CLAUDE_SKILL_DIR}/paper.py" modify SPY --stop 705 [--target 770]   # stop only moves up
 python3 "${CLAUDE_SKILL_DIR}/paper.py" monitor --json                # stops, targets, flatten, expiry, equity point
 python3 "${CLAUDE_SKILL_DIR}/paper.py" status --json [--refresh]     # account, rules, positions, day {quota, day P&L, blocks}
@@ -108,7 +127,7 @@ python3 "${CLAUDE_SKILL_DIR}/paper.py" rules                          # show rul
 ```
 
 - Strategy must match the instrument: stocks `day` or `swing`, crypto
-  `crypto`, options `options`.
+  `crypto`, options `options`; shorts `day` or `swing`.
 - Sessions come from Yahoo SPY `currentTradingPeriod`, checked against the
   NYSE holiday/early-close table (the table wins for extended hours and is
   the fallback). `market --json` has `us_open`, `extended_open` and

@@ -106,6 +106,21 @@ python3 $P buy SYM --dollars D --stop S --target T --strategy day --reason "..."
 4. `paper.py buy SYM --dollars D --stop S --target T --strategy day --reason
    "ORB SYM; sim ev_r b=0.31 g=0.22 p_stop=0.41 cvar95=1.9%; risk $4.10 (0.8% eq)"`.
 
+## Setup 4 — Breakdown short (very high confidence only)
+
+Rules, limits and banned names: playbook "Short selling". Day version:
+- SPY red or flat (never against a strong SPY uptrend); SYM weaker than SPY today.
+- Public negative catalyst already out; no earnings/event today; not meme,
+  high short interest or low float.
+- 5m close BELOW the opening-range low or a key support level, on rising volume.
+- Entry on that close; stop above the OR mid / broken level (0.5-2%, max 3%);
+  target >= 2R below.
+- Gate: `python3 .claude/skills/trading-sim/sim.py trade SYM --side short --entry E --stop S --target T --horizon day --type stock --json`
+  (strict gate, TAKE mandatory, never as the quota trade).
+- `python3 .claude/skills/trader-paper/paper.py short SYM --dollars D --stop S --target T --strategy day --reason "breakdown SYM short; sim ev_r b=.. g=.. p_stop=.. cvar95=..%; risk $.. (1.0% eq)"`
+  HALF size (risk 1%), <= 20% equity. Exit: `paper.py cover SYM --reason "..."`;
+  5m close back above the level = cover. Stops on shorts only move DOWN.
+
 ## Managing an open day trade (each cycle)
 
 | state | action |

@@ -21,7 +21,7 @@
     </div>
     <div class="topbar-stats">
       <div class="stat" id="clock-block">
-        <span class="stat-label">New York</span>
+        <span class="stat-label">Vancouver</span>
         <span class="stat-value mono" id="ny-clock">--:--:--</span>
       </div>
       <div class="stat">
@@ -45,6 +45,7 @@
       <button type="button" role="tab" id="tab-desk" aria-controls="panel-desk" aria-selected="true">Desk</button>
       <button type="button" role="tab" id="tab-paper" aria-controls="panel-paper" aria-selected="false" tabindex="-1">Paper Desk <span class="tab-dot" id="tab-paper-dot" aria-hidden="true"></span></button>
       <button type="button" role="tab" id="tab-usage" aria-controls="panel-usage" aria-selected="false" tabindex="-1">Usage</button>
+      <button type="button" role="tab" id="tab-dev" aria-controls="panel-dev" aria-selected="false" tabindex="-1">Dev</button>
     </div>
 
     <div class="tabpanel" id="panel-desk" role="tabpanel" aria-labelledby="tab-desk">
@@ -156,6 +157,10 @@
 
     <!-- Paper Desk -->
     <div class="tabpanel" id="panel-paper" role="tabpanel" aria-labelledby="tab-paper" hidden>
+      <section class="panel mission" id="mission-panel" aria-labelledby="mission-h">
+        <div class="panel-head"><h2 id="mission-h">Mission</h2><p class="panel-sub">A standing goal TradingBot sees in every cycle and daily review.</p></div>
+        <div id="mission-body"></div>
+      </section>
       <section class="panel" aria-labelledby="paper-h">
         <div class="panel-head">
           <h2 id="paper-h">Paper Desk</h2>
@@ -179,6 +184,13 @@
           <section class="panel" aria-labelledby="trades-h">
             <div class="panel-head"><h2 id="trades-h">Trade log</h2><p class="panel-sub" id="trades-sub"></p></div>
             <div id="paper-trades"></div>
+          </section>
+          <section class="panel" id="memory-panel" aria-labelledby="memory-h">
+            <div class="panel-head">
+              <h2 id="memory-h">Memory</h2><p class="panel-sub" id="memory-sub"></p>
+              <button type="button" class="btn btn-ghost btn-sm" id="memory-refresh">Refresh</button>
+            </div>
+            <div id="memory-body"></div>
           </section>
         </div>
         <div class="col">
@@ -231,6 +243,55 @@
         <div class="panel-head"><h2 id="ukind-h">By kind</h2><p class="panel-sub">Every saved run, grouped by what started it.</p></div>
         <div id="usage-kinds"></div>
       </section>
+    </div>
+    <!-- Dev -->
+    <div class="tabpanel" id="panel-dev" role="tabpanel" aria-labelledby="tab-dev" hidden>
+      <section class="panel" aria-labelledby="dev-h">
+        <div class="panel-head">
+          <h2 id="dev-h">Dev</h2>
+          <p class="panel-sub" id="dev-sub">TradingBot codes in its own git worktree on hermes/dev. You run the tests, read the diff and merge into main.</p>
+          <button type="button" class="btn btn-ghost btn-sm" id="dev-refresh">Refresh</button>
+        </div>
+        <div id="dev-status"></div>
+        <form class="goal dev-goal" id="dev-form" autocomplete="off">
+          <label for="dev-prompt" class="goal-label">Ask TradingBot to build…</label>
+          <textarea id="dev-prompt" rows="3" maxlength="20000" placeholder="e.g. Add a trailing-stop option to the Paper Desk positions table, with tests"></textarea>
+          <div class="goal-row">
+            <span class="hint">Runs Hermes in developer mode (terminal, files, skills, web) inside the worktree. It never touches main.</span>
+            <span class="kbd-hint">Ctrl + Enter to send</span>
+            <button type="submit" class="btn btn-primary" id="dev-send">Start dev run</button>
+          </div>
+        </form>
+      </section>
+      <div class="split">
+        <div class="col">
+          <section class="panel" aria-labelledby="devrun-h">
+            <div class="panel-head"><h2 id="devrun-h">Live run</h2></div>
+            <div class="bot-run-head" id="dev-run-head"></div>
+            <div class="stream" id="dev-stream" role="log" aria-live="polite" aria-relevant="additions" aria-label="Latest dev run output" tabindex="0">
+              <p class="empty">No dev runs yet.</p>
+            </div>
+          </section>
+          <section class="panel" aria-labelledby="devdiff-h">
+            <div class="panel-head"><h2 id="devdiff-h">Diff</h2><p class="panel-sub" id="dev-diff-sub"></p></div>
+            <div id="dev-diff"></div>
+          </section>
+        </div>
+        <div class="col">
+          <section class="panel" aria-labelledby="devcommits-h">
+            <div class="panel-head"><h2 id="devcommits-h">Commits</h2><p class="panel-sub" id="dev-commits-sub"></p></div>
+            <div id="dev-commits"></div>
+          </section>
+          <section class="panel" aria-labelledby="devfiles-h">
+            <div class="panel-head"><h2 id="devfiles-h">Files changed</h2><p class="panel-sub" id="dev-files-sub"></p></div>
+            <div id="dev-files"></div>
+          </section>
+          <section class="panel" aria-labelledby="devact-h">
+            <div class="panel-head"><h2 id="devact-h">Test, merge or discard</h2></div>
+            <div id="dev-actions"></div>
+          </section>
+        </div>
+      </div>
     </div>
   </main>
 

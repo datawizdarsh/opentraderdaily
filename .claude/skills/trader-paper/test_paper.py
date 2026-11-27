@@ -471,6 +471,163 @@ class PaperTest(unittest.TestCase):
         self.assertEqual(sess("2026-11-30 20:01"), "closed")
         self.assertEqual(sess("2026-11-30 04:01"), "pre")
 
+    # -- shorts (stocks/ETFs, regular session, 100% cash collateral; SPY quote 100 -> short fill 99.95)
+    def short(self, sym="SPY", dollars="100", stop="110", strategy="swing", *extra):
+        return self.ok("short", sym, "--dollars", dollars, "--stop", stop, "--strategy", strategy,
+                       "--reason", "sim TAKE ev_r 0.4 p_stop 0.3 cvar95 9%", *extra)
+
+    def test_short_accepted_collateral_and_equity(self):
+        res = self.short("SPY", "100", "110", "swing", "--target", "90")
+        self.assertAlmostEqual(res["trade"]["price"], 99.95)               # quote - 0.05%
+        self.assertEqual((res["trade"]["side"], res["trade"]["position_side"]), ("short", "short"))
+        qty = 1.0005
+        self.assertAlmostEqual(res["position"]["qty"], qty, places=6)
+        self.assertAlmostEqual(res["cash"], round(500 - qty * 99.95, 2), places=2)
+        st = self.status()
+        pos = st["positions"][0]
+        self.assertEqual((pos["side"], pos["stop"], pos["target"]), ("short", 110, 90))
+        self.assertEqual(pos["position_side"], "short")
+        raw = paper.read_json("positions.json")["SPY"]
+        self.assertEqual((raw["position_side"], raw["side"]), ("short", "short"))
+        self.assertEqual(st["short_count"], 1)
+        # equity = cash + collateral + (entry - last) x qty
+        self.assertAlmostEqual(st["account"]["equity"], round(500 + (99.95 - 100.0) * qty, 2), places=2)
+        self.price("SPY", 95.0)
+        self.ok("monitor")
+        st = self.status()
+        self.assertAlmostEqual(st["positions"][0]["unrealized_pnl"], round((99.95 - 95.0) * qty, 2), places=2)
+        self.assertGreater(st["account"]["equity"], 500)
+
+    def test_short_rejects(self):
+        r = ("--strategy", "swing", "--reason", "x")
+        code, obj, _ = self.run_cli("short", "SPY", "--dollars", "50", *r)
+        self.assertEqual(code, 2)
+        self.assertIn("needs --stop", obj["error"])
+        self.rejected("short", "SPY", "--dollars", "50", "--stop", "99", *r, contains="ABOVE the fill")
+        self.rejected("short", "SPY", "--dollars", "50", "--stop", "116", *r, contains="max 15% loss")
+        self.rejected("short", "SPY", "--dollars", "50", "--stop", "114.95", *r, contains="Highest allowed stop")
+        self.short("SPY", "50", "114.94")                               # 14.999% above the fill: ok
+        self.rejected("short", "TSLA", "--dollars", "50", "--stop", "220", "--target", "205", *r,
+                      contains="below the short fill")
+        self.rejected("short", "BTC-USD", "--dollars", "50", "--stop", "65000", *r, contains="only stocks/ETFs")
+        self.rejected("short", OPT, "--qty", "1", "--stop", "2.3", *r, contains="only stocks/ETFs")
+        self.rejected("short", "ES=F", "--qty", "1", "--stop", "6100", *r, contains="only stocks/ETFs")
+        self.rejected("short", "TSLA", "--dollars", "150", "--stop", "220", *r, contains="max short position")
+
+    def test_short_regular_session_only(self):
+        self.price("SPY", {"price": 100.0, "ext": 100.0})
+        for sess in ("pre", "post", "closed"):
+            self.session(sess)
+            self.rejected("short", "SPY", "--dollars", "50", "--stop", "110", "--strategy", "swing", "--reason", "x",
+                          contains="regular session")
+        self.session("regular")
+        self.short("SPY", "50", "110")
+        self.session("post")
+        self.rejected("cover", "SPY", "--reason", "x", contains="regular session")
+
+    def test_short_limits_and_conflicts(self):
+        self.short("SPY", "50", "110")
+        self.short("TSLA", "50", "220")
+        self.rejected("short", "AAPL", "--dollars", "50", "--stop", "55", "--strategy", "swing", "--reason", "x",
+                      contains="max 2")
+        self.buy("KO", "50", "18")
+        self.rejected("short", "KO", "--dollars", "50", "--stop", "22", "--strategy", "day", "--reason", "x",
+                      contains="already holding KO (long)")
+        self.rejected("buy", "SPY", "--dollars", "50", "--stop", "90", "--strategy", "swing", "--reason", "x",
+                      contains="already holding SPY (short)")
+        self.rejected("sell", "SPY", "--reason", "x", contains="use cover")
+        self.rejected("cover", "KO", "--reason", "x", contains="use sell")
+        self.assertEqual(self.status()["open_count"], 3)              # shorts count toward max_open_positions
+
+    def test_short_counts_toward_max_open_positions(self):
+        for sym, stop in (("SPY", "90"), ("TSLA", "180"), ("AAPL", "45"), ("KO", "18")):
+            self.buy(sym, "40", stop)
+        self.short("MSFT", "40", "440")
+        self.rejected("short", "NVDA", "--dollars", "20", "--stop", "11", "--strategy", "swing", "--reason", "x",
+                      contains="max 5")
+
+    def test_cover_realized_pnl_and_partial(self):
+        self.ok("short", "SPY", "--qty", "0.8", "--stop", "110", "--strategy", "swing", "--reason", "x")
+        self.price("SPY", 90.0)
+        res = self.ok("cover", "SPY", "--qty", "0.3", "--reason", "trim")
+        fill = 90.0 * 1.0005
+        self.assertAlmostEqual(res["trade"]["price"], fill, places=6)
+        self.assertEqual((res["trade"]["side"], res["trade"]["position_side"]), ("cover", "short"))
+        self.assertAlmostEqual(res["trade"]["realized_pnl"], round((99.95 - fill) * 0.3, 2), places=2)
+        self.assertAlmostEqual(self.status()["positions"][0]["qty"], 0.5)
+        res = self.ok("cover", "SPY", "--reason", "done")
+        st = self.status()
+        total = (99.95 - fill) * 0.8
+        self.assertEqual(st["open_count"], 0)
+        self.assertAlmostEqual(st["account"]["cash"], round(500 + total, 2), places=2)
+        self.assertAlmostEqual(st["account"]["realized_pnl"], round(total, 2), places=2)
+
+    def test_short_modify_only_down(self):
+        self.short("SPY", "100", "110")
+        self.assertEqual(self.ok("modify", "SPY", "--stop", "105")["position"]["stop"], 105)
+        self.rejected("modify", "SPY", "--stop", "108", contains="only move DOWN")
+        self.rejected("modify", "SPY", "--stop", "99", contains="use cover")
+        self.ok("modify", "SPY", "--target", "92")
+        self.rejected("modify", "SPY", "--target", "106", contains="below the stop")
+
+    def test_short_monitor_stop_gap_target(self):
+        self.short("SPY", "100", "110")
+        self.price("SPY", 111.0)
+        a = self.ok("monitor")["actions"][0]
+        self.assertEqual((a["action"], a["gap"]), ("stop", False))
+        t = self.trades()[-1]
+        self.assertAlmostEqual(t["price"], 111.0 * 1.0005, places=6)
+        self.assertLess(t["realized_pnl"], 0)
+        self.price("SPY", 100.0)
+        self.short("SPY", "90", "110")
+        self.price("SPY", 120.0)                                       # gap through: -20% on the short
+        a = self.ok("monitor")["actions"][0]
+        self.assertTrue(a["gap"])
+        self.assertTrue(self.trades()[-1]["gap"])
+        self.price("SPY", 100.0)
+        self.short("SPY", "50", "110", "swing", "--target", "90")
+        self.price("SPY", 89.0)
+        a = self.ok("monitor")["actions"][0]
+        self.assertEqual(a["action"], "target")
+        self.assertGreater(a["realized_pnl"], 0)
+
+    def test_short_day_flatten(self):
+        self.short("SPY", "50", "110", "day")
+        self.at("2026-11-30 15:56")
+        a = self.ok("monitor")["actions"][0]
+        self.assertEqual((a["action"], a["symbol"]), ("flatten", "SPY"))
+        self.assertEqual(self.trades()[-1]["side"], "cover")
+
+    def test_short_profit_protect_moves_stop_down(self):
+        self.short("SPY", "100", "110")
+        self.price("SPY", 95.0)
+        self.at("2026-11-30 15:46")
+        acts = self.ok("monitor")["actions"]
+        self.assertEqual(acts[0]["action"], "profit_protect")
+        p = self.status()["positions"][0]
+        self.assertEqual(p["stop"], p["entry"])
+
+    def test_short_quota_halt_and_cover_never_blocked(self):
+        self.short("TSLA", "100", "220", "swing", "--quota")
+        self.assertEqual(self.status()["day"]["trades_today"], 1)
+        self.assertTrue(self.trades()[-1]["quota"])
+        self.short("SPY", "90", "110")
+        self.price("SPY", 160.0)                                      # gaps through: about -$60 -> halt
+        acts = [x["action"] for x in self.ok("monitor")["actions"]]
+        self.assertIn("halt", acts)
+        self.rejected("short", "AAPL", "--dollars", "20", "--stop", "55", "--strategy", "swing", "--reason", "x",
+                      contains="trading halted")
+        self.price("TSLA", 210.0)
+        self.ok("cover", "TSLA", "--reason", "covers are never blocked")
+
+    def test_daily_loss_blocks_shorts(self):
+        self.ok("rules", "--set", "max_account_loss_pct=20")
+        self.buy("SPY", "200", "90")
+        self.price("SPY", 70.0)
+        self.ok("monitor")
+        self.rejected("short", "TSLA", "--dollars", "50", "--stop", "220", "--strategy", "swing", "--reason", "x",
+                      contains="daily loss limit hit")
+
     # -- concurrency: the dashboard monitor loop and agents run paper.py at the same time
     def test_concurrent_processes(self):
         import subprocess

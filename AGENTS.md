@@ -18,7 +18,7 @@ Open raw files only for the lines the graph points to. After changing code run `
 
 ## Dev rules
 1. You work in the dev worktree on branch `hermes/dev`, never on `main`. Commit small, focused changes with clear messages.
-2. Before every commit: `python3 -m unittest discover -s .claude/skills/trader-paper -p "test_*.py"`, `python3 .claude/skills/trading-sim/test_sim.py`, and `node --check dashboard/server.mjs` (plus `node --check` on any JS you touched). All must pass.
+2. Before every commit: `python3 -m unittest discover -s .claude/skills/trader-paper -p "test_*.py"`, `python3 .claude/skills/trading-sim/test_sim.py`, `python3 .claude/skills/trading-memory/test_memory.py`, and `node --check dashboard/server.mjs` (plus `node --check` on any JS you touched). All must pass.
 3. Zero new dependencies (no npm/pip installs). Keep the existing style.
 4. **Protected — never weaken:** the 15% max loss per trade, the account halt at −10% from start, the −10% daily loss limit, stop-only-tightens, regular-session rules for options, the brokerage block (`disallow`), the Origin/Host guards, and `textContent`-only rendering. Changes under `.claude/skills/trader-paper/`, `dashboard/tradingbot.md`, `dashboard/master-brain.md` need a human's typed confirmation to merge — explain them plainly in the commit message.
 5. Never place trades, reset the account, or run `paper.py rules --set` while developing.

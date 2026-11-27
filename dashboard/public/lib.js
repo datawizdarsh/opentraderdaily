@@ -1,6 +1,9 @@
 // Shared helpers for the OpenTraderDaily dashboard: DOM, formatting, api, toast, tooltip.
 // All data text goes into the DOM via textContent.
-export const TZ = 'America/New_York';
+// Every time shown to the user is Vancouver time (PT). Market logic (sessions, trading dates) stays in New York time.
+export const TZ = 'America/Vancouver';
+export const TZ_LABEL = 'PT';
+export const MARKET_TZ = 'America/New_York';
 export const FINAL = new Set(['done', 'error', 'stopped']);
 export const RECENT_MS = 90_000;
 
@@ -70,16 +73,30 @@ export function fmtAgo(iso) {
 export function fmtClock(iso) {
   const t = Date.parse(iso);
   if (isNaN(t)) return '';
-  return new Date(t).toLocaleTimeString('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' }) + ' ET';
+  return new Date(t).toLocaleTimeString('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' }) + ' ' + TZ_LABEL;
 }
-export function nyParts(d = new Date()) {
+// wall-clock parts in a time zone (default: market time, New York)
+export function nyParts(d = new Date(), tz = MARKET_TZ) {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
-    timeZone: TZ, weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit',
+    timeZone: tz, weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
   }).formatToParts(d).map((x) => [x.type, x.value]));
   return p;
 }
 export function nyDate() { const p = nyParts(); return `${p.year}-${p.month}-${p.day}`; }
+export const localParts = (d = new Date()) => nyParts(d, TZ);
+// the instant at which New York's wall clock reads hh:mm on New York date ymd ("YYYY-MM-DD", default today)
+export function etWallTime(hh, mm, ymd = nyDate()) {
+  const [y, mo, da] = ymd.split('-').map(Number);
+  let t = Date.UTC(y, mo - 1, da, hh, mm);
+  for (let i = 0; i < 2; i++) {
+    const p = nyParts(new Date(t));
+    const asUtc = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute);
+    t += Date.UTC(y, mo - 1, da, hh, mm) - asUtc;
+  }
+  return new Date(t);
+}
+const clockPT = (d) => d.toLocaleTimeString('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' });
 
 // ---------------------------------------------------------------- api
 export async function api(path, opts = {}) {
@@ -152,20 +169,26 @@ export function pnl(v, text) {
   const tone = !isFinite(n) || n === 0 ? 'flat' : n > 0 ? 'up' : 'down';
   return h('span', { class: 'pnl', dataset: { t: tone } }, h('span', { 'aria-hidden': 'true', text: tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : '' }), text ?? signedMoney(v));
 }
-// "14:00" -> "2:00 PM ET"; ISO -> clock ET
+// An ET rule value "14:00" -> the same moment on the Vancouver clock (computed from the tz database, never hardcoded); ISO -> clock PT
 export function fmtET(x) {
   if (x == null || x === '') return '—';
   const m = String(x).match(/^(\d{1,2}):(\d{2})$/);
-  if (m) { const hh = +m[1], ap = hh >= 12 ? 'PM' : 'AM'; return `${((hh + 11) % 12) + 1}:${m[2]} ${ap} ET`; }
+  if (m) return clockPT(etWallTime(+m[1], +m[2])) + ' ' + TZ_LABEL;
   return fmtClock(x) || String(x);
+}
+// ET rule range ("16:00", "20:00") -> e.g. "1:00–5:00 PM PT"
+export function fmtETRange(a, b) {
+  const pa = clockPT(etWallTime(...a.split(':').map(Number))), pb = clockPT(etWallTime(...b.split(':').map(Number)));
+  const sa = pa.slice(-2), sb = pb.slice(-2);
+  return `${sa === sb ? pa.slice(0, -3) : pa}–${pb} ${TZ_LABEL}`;
 }
 export function fmtWhenET(iso) {
   const t = Date.parse(iso);
   if (isNaN(t)) return '—';
   const d = new Date(t);
-  const sameDay = nyParts(d).day === nyParts().day && Math.abs(Date.now() - t) < 86400e3;
+  const sameDay = localParts(d).day === localParts().day && Math.abs(Date.now() - t) < 86400e3;
   const day = sameDay ? '' : d.toLocaleDateString('en-US', { timeZone: TZ, weekday: 'short', month: 'short', day: 'numeric' }) + ' ';
-  return day + d.toLocaleTimeString('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' }) + ' ET';
+  return day + d.toLocaleTimeString('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' }) + ' ' + TZ_LABEL;
 }
 export function fmtIn(iso) {
   const t = Date.parse(iso);

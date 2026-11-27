@@ -2,12 +2,14 @@
 // Every piece of agent/model/file text goes into the DOM through textContent (via h()).
 import {
   TZ, FINAL, RECENT_MS, h, s, $, clear, fmtNum, fmtMoney, fmtPct, fmtCompact, fmtDur, fmtAgo, fmtClock, nyParts, nyDate,
-  api, toast, showTip, hideTip, tipOn,
+  localParts, fmtET, api, toast, showTip, hideTip, tipOn,
 } from './lib.js';
 import { createStreamView, renderMarkdown, engineBadge, tokTotal, tokDetail, costText, isHermes } from './stream.js';
 import { initTabs, onTab } from './tabs.js';
 import { initPaper, paperOnEvent, paperOnRun } from './paper.js';
 import { initUsage, usageOnRun } from './usage.js';
+import { initDev, devOnEvent, devOnRun } from './dev.js';
+import { initMemory, memoryOnRun, missionOnEvent } from './memory.js';
 
 // ---------------------------------------------------------------- state
 const state = {
@@ -32,19 +34,34 @@ function sessionNow() {
   if (!weekend) for (const [k, a, b, label] of spans) if (mins >= a && mins < b) return { k, label, left: b - mins, p };
   let hint = '';
   if (!weekend && mins < 240) hint = `pre-market in ${fmtMins(240 - mins)}`;
-  else hint = 'pre-market opens 4:00 ET next weekday';
+  else hint = `pre-market opens ${fmtET('04:00')} next weekday`;
   return { k: 'closed', label: 'Closed', hint, p };
 }
 const fmtMins = (m) => m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
+// Holiday/early-close aware session from the paper broker (falls back to the clock rules).
+let serverMarket = null;
+async function refreshServerMarket() {
+  try { const r = await fetch('/api/paper'); if (r.ok) serverMarket = (await r.json()).market || null; } catch { /* keep last */ }
+}
+refreshServerMarket(); setInterval(refreshServerMarket, 60_000);
+const fmtPT = (iso) => new Date(iso).toLocaleString('en-US', { timeZone: 'America/Vancouver', weekday: 'short', hour: 'numeric', minute: '2-digit' });
+function serverSession() {
+  const m = serverMarket; if (!m || !m.session) return null;
+  const k = { regular: 'open', pre: 'pre', post: 'after', closed: 'closed' }[m.session]; if (!k) return null;
+  const label = { open: 'Open', pre: 'Pre-market', after: 'After-hours', closed: 'Closed' }[k];
+  const hint = k === 'open' ? (m.next_close ? `closes ${fmtPT(m.next_close)} PT` : '') : (m.next_open ? `opens ${fmtPT(m.next_open)} PT` : '');
+  return { k, label, hint };
+}
 function tickClock() {
-  const sn = sessionNow();
-  const { p } = sn;
+  const ss = serverSession();
+  const sn = ss || sessionNow();
+  const p = localParts();
   $('ny-clock').textContent = `${p.weekday} ${p.hour}:${p.minute}:${p.second}`;
   $('session').dataset.s = sn.k;
   $('session-label').textContent = sn.label;
   const hintMap = { pre: 'opens', open: 'closes', after: 'ends' };
-  $('session-hint').textContent = sn.k === 'closed' ? sn.hint : `${hintMap[sn.k]} in ${fmtMins(sn.left)}`;
-  $('session').title = 'NYSE session by clock only (exchange holidays not checked)';
+  $('session-hint').textContent = ss ? ss.hint : (sn.k === 'closed' ? sn.hint : `${hintMap[sn.k]} in ${fmtMins(sn.left)}`);
+  $('session').title = ss ? 'NYSE session from the paper broker (holidays and early closes included)' : 'NYSE session by clock only (exchange holidays not checked)';
 }
 async function checkHealth() {
   const el = $('health');
@@ -178,6 +195,8 @@ function upsertRun(run) {
   if (state.selectedRun === run.id && prev && FINAL.has(prev.status) && !FINAL.has(run.status)) mainView.connect(run.id);
   paperOnRun(run, prev);
   usageOnRun(run, prev);
+  devOnRun(run, prev);
+  memoryOnRun(run, prev);
 }
 function updateCounts() {
   let r = 0, q = 0;
@@ -560,7 +579,7 @@ function fanSvg(m, p) {
     dot.setAttribute('cx', x(cur)); dot.setAttribute('cy', y(q[2])); dot.setAttribute('visibility', 'visible');
     const b = hit.getBoundingClientRect();
     const fake = evt && evt.clientX != null ? evt : { clientX: b.left + (x(cur) - L) / (W - L - R) * b.width, clientY: b.top + 20, type: 'key' };
-    showTip(fake, `${times[cur]} ET`, [['median', fmtNum(q[2])], ['middle half', `${fmtNum(q[1])}–${fmtNum(q[3])}`], ['90% of paths', `${fmtNum(q[0])}–${fmtNum(q[4])}`]]);
+    showTip(fake, /^\d{1,2}:\d{2}$/.test(times[cur]) ? fmtET(times[cur]) : `${times[cur]} ET`, [['median', fmtNum(q[2])], ['middle half', `${fmtNum(q[1])}–${fmtNum(q[3])}`], ['90% of paths', `${fmtNum(q[0])}–${fmtNum(q[4])}`]]);
   };
   const off = () => { xh.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); hideTip(); };
   hit.addEventListener('mousemove', (e) => { const b = hit.getBoundingClientRect(); show(Math.round((e.clientX - b.left) / b.width * (bands.length - 1)), e); });
@@ -645,7 +664,7 @@ function riskCard(f, d) {
   const rs = d.results || [];
   return card('Risk check', f.rel, { w: 'w6 half-lg' },
     h('div', { class: 'tiles' }, tileEl('Pass', String(d.pass ?? rs.filter((r) => r.verdict === 'PASS').length), ''), tileEl('Block', String(d.block ?? rs.filter((r) => r.verdict === 'BLOCK').length), ''),
-      tileEl('Cash after', fmtMoney(d.cash_after), d.paper !== false ? 'paper' : 'live'), tileEl('Checked', d.now_new_york ? d.now_new_york.slice(11) + ' ET' : (d.checked_at ? fmtClock(d.checked_at) : '—'), d.date || '')),
+      tileEl('Cash after', fmtMoney(d.cash_after), d.paper !== false ? 'paper' : 'live'), tileEl('Checked', d.now_new_york ? fmtET(d.now_new_york.slice(11, 16)) : (d.checked_at ? fmtClock(d.checked_at) : '—'), d.date || '')),
     h('ul', { class: 'list' }, rs.map((r) => h('li', null,
       h('span', { class: 'verdict-pill', dataset: { v: r.verdict }, text: r.verdict }),
       h('span', { class: 'sym mono', text: `#${r.index} ${r.side || ''} ${r.symbol || ''}` }),
@@ -747,6 +766,8 @@ function connectGlobal() {
       flashNode(ev.skill);
       updateNodes();
     } else if (ev.type === 'paper' || ev.type === 'tradingbot') paperOnEvent(ev);
+    else if (ev.type === 'dev') devOnEvent(ev);
+    else if (ev.type === 'mission') missionOnEvent(ev);
   };
   // EventSource reconnects by itself; resync the run list when it does
   src.onopen = () => loadRuns();
@@ -758,6 +779,7 @@ async function loadRuns() {
     renderRuns(); updateCounts(); updateNodes();
     if (state.selectedRun) renderRunHead();
     paperOnRun(null, null);
+    devOnRun(null, null);
   } catch { /* health shows offline */ }
 }
 
@@ -780,6 +802,8 @@ async function boot() {
   const ctx = { skillTitle, getRun: (id) => state.runs.get(id), runs: () => sortedRuns(), openRun: openRunInConsole };
   initPaper(ctx);
   initUsage(ctx);
+  initDev(ctx);
+  initMemory(ctx);
   tickClock();
   setInterval(tickClock, 1000);
   checkHealth();

@@ -41,14 +41,16 @@ FIX = {
     "GAPPY": series(600, 0.004, 0.01, 3, gap_every=25, gap=-0.30),
     "BTC-USD": {"1h": series(3000, 0.0, 0.006, 4, start=60000, demean=True)},
     "AAPL": series(600, 0.004, 0.012, 5, start=200.0),
+    "DOWN": series(600, -0.006, 0.01, 6),
+    "GAPUP": series(600, -0.004, 0.01, 7, gap_every=25, gap=0.30),
 }
 
 
 def args(**kw):
     base = dict(symbol="UPTR", entry=None, stop=None, target=None, stop_pct=3.0, target_pct=6.0,
                 horizon="10d", bars=None, paths=4000, method="both", type="stock", option_spec=None,
-                iv=None, today="2026-11-27", gbm_drift="recent", min_ev=0.10, max_pstop=0.50,
-                max_cvar=15.0, seed=19, json=True)
+                iv=None, today="2026-11-27", gbm_drift="recent", min_ev=None, max_pstop=None,
+                max_cvar=None, side="long", gate=None, seed=19, json=True)
     base.update(kw)
     return type("A", (), base)()
 
@@ -125,6 +127,69 @@ class TradeGate(Base):
         rel = sim.rel_moves(sim._fixture_rows(rows), "1d", False)
         res = sim.run_bootstrap(rel, 5, [math.log(0.97)] * 5, [math.log(1.06)] * 5, True, 200, random.Random(1))
         self.assertTrue(all(k == 2 for k, *_ in res))
+
+
+class Short(Base):
+    def test_downtrend_short_take_strict(self):
+        r = sim.sim_trade(args(symbol="DOWN", side="short"))
+        self.assertEqual(r["side"], "short")
+        self.assertEqual(r["gate"]["preset"], "strict")
+        self.assertLess(r["target"], r["entry"])
+        self.assertGreater(r["stop"], r["entry"])
+        self.assertEqual(r["verdict"], "TAKE", r["reasons"])
+        self.assertGreaterEqual(r["ev_r"], 0.30)
+        self.assertLessEqual(r["p_stop_first"], 0.35)
+
+    def test_uptrend_short_skip(self):
+        r = sim.sim_trade(args(symbol="UPTR", side="short"))
+        self.assertEqual(r["verdict"], "SKIP")
+        self.assertTrue(r["reasons"][0].startswith("FAIL EV"))
+        self.assertLess(r["methods"]["gbm"]["ev_r"], 0)   # half-lookback drift works against the short
+
+    def test_gap_up_short_cvar_fail(self):
+        r = sim.sim_trade(args(symbol="GAPUP", side="short", stop_pct=8, target_pct=16, horizon="20d"))
+        self.assertEqual(r["verdict"], "SKIP")
+        cv = [x for x in r["reasons"] if "CVaR95" in x][0]
+        self.assertTrue(cv.startswith("FAIL") and "10%" in cv, cv)
+        self.assertGreater(r["methods"]["bootstrap"]["p_gap_through_stop"], 0)
+
+    def test_short_rule_and_mirrors(self):
+        r = sim.sim_trade(args(symbol="DOWN", side="short", stop_pct=16, target_pct=40, horizon="20d"))
+        self.assertTrue(any(x.startswith("FAIL stop is 16.0% above") for x in r["reasons"]))
+        # a bar whose high spikes 5% hits a 3% short stop even though closes never move
+        rel = sim.rel_moves(sim._fixture_rows([[100, 105, 99.5, 100]] * 200), "1d", False)
+        res = sim.run_bootstrap(rel, 5, [math.log(1.03)] * 5, [math.log(0.94)] * 5, False, 200, random.Random(1))
+        self.assertTrue(all(k == 2 for k, *_ in res))
+
+    def test_short_crypto_rejected(self):
+        with self.assertRaises(sim.SimError) as cm:
+            sim.sim_trade(args(symbol="BTC-USD", type="crypto", side="short", horizon="24h"))
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("shorts: stocks/ETFs only", str(cm.exception))
+
+
+class Rank(Base):
+    def test_rank_sorted_in_code(self):
+        a = sim.build_parser().parse_args(["rank", "--symbols", "RW,UPTR,NOPE,GAPPY,DOWN", "--horizon", "10d",
+                                           "--stop-pct", "3", "--target-r", "2", "--paths", "1000"])
+        r = sim.sim_rank(a)
+        self.assertEqual([x["symbol"] for x in r["skipped"]], ["NOPE"])
+        self.assertEqual(r["ranked"][0]["symbol"], "UPTR")
+        self.assertEqual(r["ranked"][0]["verdict"], "TAKE")
+        keys = [(x["verdict"] != "TAKE", -x["ev_r"], x["p_stop_first"]) for x in r["ranked"]]
+        self.assertEqual(keys, sorted(keys))
+        self.assertEqual([x["rank"] for x in r["ranked"]], list(range(1, len(r["ranked"]) + 1)))
+        self.assertAlmostEqual(r["ranked"][0]["target"] / r["ranked"][0]["entry"], 1.06, places=6)
+
+    def test_rank_atr_stop_bounded(self):
+        a = sim.build_parser().parse_args(["rank", "--symbols", "UPTR", "--horizon", "5d", "--stop-atr", "100",
+                                           "--paths", "500"])
+        self.assertEqual(sim.sim_rank(a)["ranked"][0]["stop_pct"], 15.0)
+        a = sim.build_parser().parse_args(["rank", "--symbols", "UPTR,DOWN", "--side", "short", "--horizon", "10d",
+                                           "--stop-pct", "3", "--paths", "1000", "--top", "1"])
+        r = sim.sim_rank(a)
+        self.assertEqual(len(r["ranked"]), 1)
+        self.assertEqual(r["ranked"][0]["symbol"], "DOWN")
 
 
 class Math(unittest.TestCase):

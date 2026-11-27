@@ -9,9 +9,11 @@ description: >-
   worst adverse move, and a TAKE or SKIP verdict with plain reasons. Stocks,
   ETFs, crypto (24/7, hours or days) and long options (Black-Scholes
   repricing with time decay). Also does risk of ruin, Kelly sizing and a
-  1-day VaR of the whole paper account. Use when the user or the bot says
+  1-day VaR of the whole paper account. Shorts (stocks/ETFs, strict gate) and
+  `rank` (simulate a watchlist and sort it in code). Use when the user or the bot says
   "monte carlo", "simulate", "simulate this trade", "what are the odds",
-  "expected value", "EV of this trade", "risk of ruin", "kelly", "how much
+  "expected value", "EV of this trade", "rank these", "which is best",
+  "short this", "risk of ruin", "kelly", "how much
   should I risk", "portfolio VaR", "how much can I lose", or before any buy.
 argument-hint: "trade SYMBOL --stop-pct 3 --target-pct 6 --horizon 5d | ruin ... | kelly ... | portfolio"
 ---
@@ -33,6 +35,8 @@ python3 "${CLAUDE_SKILL_DIR}/sim.py" trade TSLA --stop-pct 1.5 --target-pct 3 --
 python3 "${CLAUDE_SKILL_DIR}/sim.py" trade BTC-USD --stop-pct 2 --target-pct 4 --horizon 24h  # crypto, 24/7 hourly bars
 python3 "${CLAUDE_SKILL_DIR}/sim.py" trade AAPL261218C00200000 --entry 6.10 --stop 5.40 --target 8.00 --horizon 5d
 python3 "${CLAUDE_SKILL_DIR}/sim.py" trade AAPL --option-spec call,200,2026-12-18 --entry 6.10 --stop-pct 12 --target-pct 30 --horizon 3d
+python3 "${CLAUDE_SKILL_DIR}/sim.py" trade SPY --side short --stop-pct 3 --target-pct 6 --horizon 5d   # strict gate
+python3 "${CLAUDE_SKILL_DIR}/sim.py" rank --symbols SPY,QQQ,NVDA,BTC-USD --horizon 3d --stop-atr 1.5 --target-r 2
 python3 "${CLAUDE_SKILL_DIR}/sim.py" ruin --balance 500 --risk-pct 5 --win-rate 0.45 --payoff 2
 python3 "${CLAUDE_SKILL_DIR}/sim.py" kelly --win-rate 0.45 --payoff 2
 python3 "${CLAUDE_SKILL_DIR}/sim.py" portfolio          # reads trader/paper/positions.json + account.json
@@ -47,7 +51,8 @@ same numbers. Always quote the seed.
 
 | moment | command |
 | --- | --- |
-| Before **every** paper buy (stock, crypto, option) | `trade` with the exact entry, stop, target and horizon you plan to use |
+| Choosing among several candidates | `rank`: never sort or compare sim results by hand; take the order the code prints |
+| Before **every** paper buy or short (stock, crypto, option) | `trade` with the exact entry, stop, target and horizon you plan to use |
 | Choosing the risk per trade, or after 20+ journaled trades | `ruin` with the real win rate and payoff from `trader-paper trades`, then `kelly` |
 | Once per cycle when positions are open, and before adding a new one | `portfolio` |
 
@@ -57,7 +62,7 @@ Flags: `--entry` (default: last price; for options the model premium),
 `--stop`/`--stop-pct`, `--target`/`--target-pct`, `--horizon day|Nd|Nh`,
 `--paths 10000`, `--method both|bootstrap|gbm`, `--type stock|crypto|option`
 (inferred: OCC symbols are options, `-USD` pairs are crypto), `--iv 0.35`,
-`--bars N`, `--gbm-drift recent|zero`.
+`--bars N`, `--gbm-drift recent|zero`, `--side long|short`, `--gate default|strict`.
 
 **TAKE only if all four pass** (the defaults; `--min-ev`, `--max-pstop`,
 `--max-cvar` can tighten them, and CVaR can never go above 15):
@@ -68,6 +73,20 @@ Flags: `--entry` (default: last price; for options the model premium),
    gaps included.
 4. The stop is no more than 15 % below the entry (the paper broker rejects
    anything wider anyway).
+
+**`--gate strict`** (the default for `--side short`): TAKE only if EV ≥ +0.30R
+in both methods, P(stop first) ≤ 35 % and CVaR95 ≤ 10 %, with the same
+15 % stop rule.
+
+**Shorts** (`--side short`) are allowed only at very high confidence and only
+on stocks/ETFs. Crypto or option shorts exit 2 with "shorts: stocks/ETFs only".
+The stop is above the entry and the target below it, and `--stop-pct`/`--target-pct`
+are measured that way. Touches are mirrored: the bar's high hits the stop and
+its low hits the target. A gap-up open through the stop fills at the open,
+which is worse than the stop, and that is how a short's CVaR grows past its
+stop distance. EV, R and CVaR are computed on the short's P&L. The rule is a
+stop no more than 15 % above the entry. gbm keeps the same half-lookback drift,
+which counts against a short in an uptrend. That is on purpose. Output has `side`.
 
 Every line of `reasons` starts with PASS, FAIL or INFO, for example:
 
@@ -91,6 +110,21 @@ A SKIP means do not buy. You may re-plan (a tighter stop, a nearer target, a
 different horizon) and simulate again. Shopping parameters until something
 passes is curve fitting, so say so when you do it. If the sim cannot run (no
 data, error), do not buy.
+
+## rank: sorting is code, not judgment
+
+`rank --symbols A,B,C [--type stock|crypto|auto] [--side long|short]
+[--horizon 3d] [--stop-pct P | --stop-atr K] [--target-r 2] [--gate ...]
+[--paths 4000] [--top N] [--json]`
+
+It runs `trade` on each symbol with the same rules and seed. The stop is
+K × 14-day ATR% from daily bars, kept between 0.5 and 15 %, or `--stop-pct`
+(default: stock 4, crypto 8). The target is target-r × the stop. The sort
+order is TAKE first, then the cautious-blend `ev_r` from high to low, then
+`p_stop_first` from low to high. JSON:
+`{ranked:[{rank, symbol, verdict, ev_r, p_stop_first, cvar95_pct, entry, stop, target, side, ...}], skipped:[{symbol, error}]}`.
+Symbols with no data, or crypto with `--side short`, go to `skipped`.
+15 symbols take about 6 s.
 
 ## How it works
 
