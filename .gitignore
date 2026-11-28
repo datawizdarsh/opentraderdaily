@@ -10,3 +10,4 @@ __pycache__/
 graphify-out/cache/
 .playwright-mcp/
 dashboard/server.log
+graphify-out/.graphify_build_state.json
