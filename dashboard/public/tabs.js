@@ -1,5 +1,5 @@
-// Top-level tabs: accessible tablist (roving tabindex, arrow keys) + hash routing (#desk #paper #usage #dev).
-const TABS = ['desk', 'paper', 'usage', 'dev'];
+// Top-level tabs: accessible tablist (roving tabindex, arrow keys) + hash routing (#desk #paper #analysis #usage #dev).
+const TABS = ['desk', 'paper', 'analysis', 'usage', 'dev'];
 const listeners = new Set();
 let current = null;
 

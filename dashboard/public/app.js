@@ -10,6 +10,7 @@ import { initPaper, paperOnEvent, paperOnRun } from './paper.js';
 import { initUsage, usageOnRun } from './usage.js';
 import { initDev, devOnEvent, devOnRun } from './dev.js';
 import { initMemory, memoryOnRun, missionOnEvent } from './memory.js';
+import { initAnalysis, analysisOnRun, analysisOnEvent } from './analysis.js';
 
 // ---------------------------------------------------------------- state
 const state = {
@@ -197,6 +198,7 @@ function upsertRun(run) {
   usageOnRun(run, prev);
   devOnRun(run, prev);
   memoryOnRun(run, prev);
+  analysisOnRun(run, prev);
 }
 function updateCounts() {
   let r = 0, q = 0;
@@ -765,9 +767,10 @@ function connectGlobal() {
       if (r && !(r.activeSkills || []).includes(ev.skill)) r.activeSkills = [...(r.activeSkills || []), ev.skill];
       flashNode(ev.skill);
       updateNodes();
-    } else if (ev.type === 'paper' || ev.type === 'tradingbot') paperOnEvent(ev);
+    } else if (ev.type === 'paper' || ev.type === 'tradingbot') { paperOnEvent(ev); analysisOnEvent(ev); }
     else if (ev.type === 'dev') devOnEvent(ev);
     else if (ev.type === 'mission') missionOnEvent(ev);
+    else if (ev.type === 'chart') analysisOnEvent(ev);
   };
   // EventSource reconnects by itself; resync the run list when it does
   src.onopen = () => loadRuns();
@@ -804,6 +807,7 @@ async function boot() {
   initUsage(ctx);
   initDev(ctx);
   initMemory(ctx);
+  initAnalysis(ctx);
   tickClock();
   setInterval(tickClock, 1000);
   checkHealth();

@@ -132,9 +132,9 @@
     "semantic_hash": ""
   },
   "dashboard/public/app.js": {
-    "mtime": 1795820432.7881756,
-    "seen": 1795820483.6756818,
-    "ast_hash": "ec4f3631c69069fa61587e3b8de880eb",
+    "mtime": 1795835061.4191463,
+    "seen": 1795835169.6786885,
+    "ast_hash": "e3b9eb002a547677cb3babd96ca21d62",
     "semantic_hash": ""
   },
   "dashboard/public/lib.js": {
@@ -156,9 +156,9 @@
     "semantic_hash": ""
   },
   "dashboard/public/tabs.js": {
-    "mtime": 1795819509.8516493,
-    "seen": 1795820152.9371758,
-    "ast_hash": "2a671c8a0e8036b815231f36597c7109",
+    "mtime": 1795835026.5789647,
+    "seen": 1795835169.6786885,
+    "ast_hash": "554ff3c8d198e6b0f590834975a420eb",
     "semantic_hash": ""
   },
   "dashboard/public/usage.js": {
@@ -174,9 +174,9 @@
     "semantic_hash": ""
   },
   "dashboard/server.mjs": {
-    "mtime": 1795820362.5833776,
-    "seen": 1795820483.6756818,
-    "ast_hash": "d34380a474e64597a563ef1f0ca3702c",
+    "mtime": 1795835715.0871677,
+    "seen": 1795835746.0391035,
+    "ast_hash": "6015bc8446e1205c3a3ffab33b690dde",
     "semantic_hash": ""
   },
   ".claude/skills/ask-master-brain/SKILL.md": {
@@ -348,15 +348,15 @@
     "semantic_hash": ""
   },
   "dashboard/public/index.html": {
-    "mtime": 1795819509.9129484,
-    "seen": 1795820152.9371758,
-    "ast_hash": "c8a9265acfaf511078038fe64558053b",
+    "mtime": 1795835046.0574422,
+    "seen": 1795835169.6786885,
+    "ast_hash": "464b7c53578465fa0abcbf0d03d4adaf",
     "semantic_hash": ""
   },
   "dashboard/tradingbot.md": {
-    "mtime": 1795820357.1492946,
-    "seen": 1795820483.6756818,
-    "ast_hash": "0bbc415cbe1b0b5fc3a9359d0d7cada2",
+    "mtime": 1795835025.7975912,
+    "seen": 1795835169.6786885,
+    "ast_hash": "c6844da55776a84a2053cc89ba581fe5",
     "semantic_hash": ""
   },
   ".claude/skills/trading-memory/memory.py": {
@@ -393,6 +393,60 @@
     "mtime": 1795820019.5499763,
     "seen": 1795820152.9371758,
     "ast_hash": "3cae2baec1f088390b2a3ce0dc194f45",
+    "semantic_hash": ""
+  },
+  ".claude/skills/trader-chart/chart.py": {
+    "mtime": 1795835116.9577026,
+    "seen": 1795835169.6786885,
+    "ast_hash": "eef400b210b340ca272c3dee32919db1",
+    "semantic_hash": ""
+  },
+  ".claude/skills/trader-chart/test_chart.py": {
+    "mtime": 1795835080.3930917,
+    "seen": 1795835169.6786885,
+    "ast_hash": "d2a768ba5806cfa70ba6f896c0973c5a",
+    "semantic_hash": ""
+  },
+  "dashboard/public/vendor/lightweight-charts.standalone.production.js": {
+    "mtime": 1795834854.9184797,
+    "seen": 1795835169.6786885,
+    "ast_hash": "f37ea6860f8e54efc7e853a4fa4c7ecb",
+    "semantic_hash": ""
+  },
+  "install-autostart.ps1": {
+    "mtime": 1795829494.47506,
+    "seen": 1795835169.6786885,
+    "ast_hash": "837c66c4b49ac41a0ae9f91099c528e5",
+    "semantic_hash": ""
+  },
+  ".claude/skills/trader-chart/SKILL.md": {
+    "mtime": 1795835142.3902085,
+    "seen": 1795835169.6786885,
+    "ast_hash": "586e1d366ab338634be5261db6225bea",
+    "semantic_hash": ""
+  },
+  "dashboard/CONTRACT-v3-analysis.md": {
+    "mtime": 1795834747.0511422,
+    "seen": 1795835169.6786885,
+    "ast_hash": "cb590639c4378974c691380ec8ebbde7",
+    "semantic_hash": ""
+  },
+  "dashboard/public/vendor/README.md": {
+    "mtime": 1795834861.7201514,
+    "seen": 1795835169.6786885,
+    "ast_hash": "cd37505b86f52703a06728d601f510b2",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-11-27-dashboard-redesign-design.md": {
+    "mtime": 1795835147.8143685,
+    "seen": 1795835169.6786885,
+    "ast_hash": "18be0b9653205f4e61f2c68c47b5159d",
+    "semantic_hash": ""
+  },
+  "dashboard/public/analysis.js": {
+    "mtime": 1795835662.1940384,
+    "seen": 1795835746.0391035,
+    "ast_hash": "1aa362a560d047f76f1f6cb6f1b0f3a7",
     "semantic_hash": ""
   }
 }

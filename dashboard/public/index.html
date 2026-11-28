@@ -44,6 +44,7 @@
     <div class="tabs" id="tabs" role="tablist" aria-label="Dashboard sections">
       <button type="button" role="tab" id="tab-desk" aria-controls="panel-desk" aria-selected="true">Desk</button>
       <button type="button" role="tab" id="tab-paper" aria-controls="panel-paper" aria-selected="false" tabindex="-1">Paper Desk <span class="tab-dot" id="tab-paper-dot" aria-hidden="true"></span></button>
+      <button type="button" role="tab" id="tab-analysis" aria-controls="panel-analysis" aria-selected="false" tabindex="-1">Stock Analysis</button>
       <button type="button" role="tab" id="tab-usage" aria-controls="panel-usage" aria-selected="false" tabindex="-1">Usage</button>
       <button type="button" role="tab" id="tab-dev" aria-controls="panel-dev" aria-selected="false" tabindex="-1">Dev</button>
     </div>
@@ -219,6 +220,75 @@
       </div>
     </div>
 
+    <!-- Stock Analysis (analysis.js) -->
+    <div class="tabpanel" id="panel-analysis" role="tabpanel" aria-labelledby="tab-analysis" hidden>
+      <section class="panel" aria-labelledby="an-h">
+        <div class="panel-head">
+          <h2 id="an-h">Stock Analysis</h2>
+          <p class="panel-sub">Yahoo data via the trader-chart skill — the same numbers TradingBot reads. Times in Vancouver (PT).</p>
+          <span class="an-live" id="an-live" data-s="off"><span class="dot" aria-hidden="true"></span><span id="an-live-label">Live off</span></span>
+        </div>
+        <form class="an-search" id="an-form" autocomplete="off" role="search">
+          <label for="an-symbol" class="sr-only">Symbol</label>
+          <input id="an-symbol" class="an-input mono" maxlength="20" spellcheck="false" placeholder="Symbol, e.g. SPY or BTC-USD" aria-describedby="an-symbol-hint">
+          <button type="submit" class="btn btn-primary btn-sm">Load</button>
+          <span class="hint" id="an-symbol-hint">Letters, digits and . ^ = - (Yahoo symbols)</span>
+        </form>
+        <div class="an-chips" id="an-chips" aria-label="Quick symbols"></div>
+        <div class="an-controls">
+          <fieldset class="seg" id="an-intervals"><legend class="sr-only">Interval</legend></fieldset>
+          <div class="an-toggles" id="an-overlays" role="group" aria-label="Overlays"></div>
+          <div class="an-toggles" id="an-panes" role="group" aria-label="Panes and views"></div>
+        </div>
+      </section>
+      <div class="split">
+        <div class="col">
+          <section class="panel an-chart-panel" aria-labelledby="an-chart-h">
+            <div class="panel-head"><h2 id="an-chart-h"><span id="an-title">Chart</span></h2><p class="panel-sub" id="an-chart-sub"></p></div>
+            <div class="an-legend mono" id="an-legend" aria-live="off"></div>
+            <div id="an-charts">
+              <div class="an-main" id="an-main" role="img" aria-label="Candlestick chart"></div>
+              <div class="an-sub-chart" id="an-rsi" aria-label="RSI 14"></div>
+              <div class="an-sub-chart an-macd" id="an-macd" aria-label="MACD"></div>
+              <p class="an-attr">Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView</a> Lightweight Charts™</p>
+            </div>
+            <div id="an-tv" class="an-tv" hidden>
+              <p class="an-tv-label"><strong>TradingView data · delayed · not visible to TradingBot</strong></p>
+              <div class="an-tv-box" id="an-tv-box"></div>
+            </div>
+            <p class="empty" id="an-chart-msg" hidden></p>
+          </section>
+        </div>
+        <div class="col">
+          <section class="panel" aria-labelledby="an-snap-h">
+            <div class="panel-head"><h2 id="an-snap-h">Snapshot</h2><p class="panel-sub">What TradingBot sees from <code>chart.py snapshot</code>.</p></div>
+            <div id="an-snapshot"><p class="empty">Pick a symbol.</p></div>
+          </section>
+          <section class="panel" aria-labelledby="an-sim-h">
+            <div class="panel-head"><h2 id="an-sim-h">Simulation</h2><p class="panel-sub">Monte Carlo gate · stop 1.5× ATR14 · target 2R.</p></div>
+            <div id="an-sim"></div>
+          </section>
+          <section class="panel" aria-labelledby="an-ask-h">
+            <div class="panel-head"><h2 id="an-ask-h">Ask TradingBot</h2><p class="panel-sub bot-label">Hermes · local model · analysis only — never trades</p></div>
+            <div id="an-ask"></div>
+            <div class="bot-run-head" id="an-run-head"></div>
+            <div class="stream stream-sm" id="an-stream" role="log" aria-live="polite" aria-relevant="additions" aria-label="TradingBot analysis output" tabindex="0">
+              <p class="empty">No analysis run yet.</p>
+            </div>
+          </section>
+          <section class="panel" aria-labelledby="an-saved-h">
+            <div class="panel-head"><h2 id="an-saved-h">Saved analyses</h2><p class="panel-sub" id="an-saved-sub"></p></div>
+            <div id="an-saved"></div>
+          </section>
+          <section class="panel" aria-labelledby="an-ann-h">
+            <div class="panel-head"><h2 id="an-ann-h">Levels &amp; annotations</h2><p class="panel-sub">Your levels are shared with TradingBot.</p></div>
+            <div id="an-annotate"></div>
+            <div id="an-annotations"></div>
+          </section>
+        </div>
+      </div>
+    </div>
+
     <!-- Usage -->
     <div class="tabpanel" id="panel-usage" role="tabpanel" aria-labelledby="tab-usage" hidden>
       <section class="panel" aria-labelledby="usage-h">
@@ -302,6 +372,7 @@
   <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
   <div class="toasts" id="toasts" role="status" aria-live="assertive"></div>
 
+  <script src="vendor/lightweight-charts.standalone.production.js"></script>
   <script type="module" src="app.js"></script>
 </body>
 </html>

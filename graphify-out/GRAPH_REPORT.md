@@ -1,17 +1,17 @@
 # Graph Report - opentraderdaily  (2026-11-27)
 
 ## Corpus Check
-- 65 files · ~136,960 words
+- 74 files · ~157,310 words
 - Verdict: corpus is large enough that graph structure adds value.
-- Unclassified: 5 file(s) not represented in the graph (top: (none) 2, .css 1, .Modelfile 1)
+- Unclassified: 7 file(s) not represented in the graph (top: (none) 4, .css 1, .Modelfile 1)
 
 ## Summary
-- 1729 nodes · 4625 edges · 77 communities (72 shown, 5 thin omitted)
-- Extraction: 98% EXTRACTED · 2% INFERRED · 0% AMBIGUOUS · INFERRED: 82 edges (avg confidence: 0.87)
+- 3441 nodes · 8500 edges · 163 communities (101 shown, 62 thin omitted)
+- Extraction: 97% EXTRACTED · 3% INFERRED · 0% AMBIGUOUS · INFERRED: 286 edges (avg confidence: 0.86)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `c3e3677d`
+- Built from commit: `08dd5c4b`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -32,7 +32,7 @@
 - app.js
 - server.mjs
 - facts.py
-- h
+- app.js
 - usage.js
 - startProcess
 - sim_ruin
@@ -50,13 +50,13 @@
 - trading-options — reference
 - trading-options
 - trading-playbook — reference
-- os
+- test_chart.py
 - createTradingbotRun
 - trader-budget
 - memory.js
-- cmd_add
+- qn
 - Server
-- trader-broker
+- lightweight-charts.standalone.production.js
 - trader-risk
 - trading-crypto — reference
 - trading-daytrading — reference
@@ -65,8 +65,8 @@
 - trader-timemachine
 - trading-swing — reference
 - trader-paper
-- monitorTick
-- MemoryTest
+- pollChart
+- ni
 - OpenTraderDaily
 - playwright
 - ask-master-brain/SKILL.md
@@ -77,40 +77,119 @@
 - json
 - trader-pelosi
 - math
-- $
-- market_status
+- analysis.js
+- ji
 - summarize
 - trader-entry
 - sim_rank
-- Fetcher
+- rs
 - time_machine
 - verdict
 - compute
-- re
+- Ci
 - TMError
 - history_replay
+- ss
+- .el
+- dn
+- h
+- zt
+- chart.py
+- j
+- Xn
+- bt
+- de
+- fn
+- _e
+- Indicators
+- U
+- Dt
+- ue
+- it
+- ht
+- .i
+- ChartError
+- mr
+- .Bo
+- y
+- a
+- oe
+- Mt
+- Fr
+- ae
+- Ee
+- vi
+- snapshot
+- zn
+- qe
+- cr
+- hr
+- o
+- _t
+- En
+- .jt
+- ft
+- Ws
+- .constructor
+- test_sim.py
+- p
+- Bi
+- x
+- qn
+- nr
+- Ge
+- OpenTraderDaily dashboard redesign — design
+- .Em
+- Os
+- r
+- datetime
+- je
+- Ln
+- Or
+- pt
+- Yr
+- g
+- M
+- Ye
+- zi
+- trader-chart
+- ct
+- L
+- lr
+- Zr
+- Wr
+- .S_
+- v3 — Stock Analysis tab (TradingView Lightweight Charts + shared chart data for TradingBot)
+- clock12
+- .constructor
+- Vendored third-party code
+- listTrader
 - trader-analyst
-- NewsError
 - trader-news
-- to_eastern
+- .Et
+- Mt
+- qe
+- rr
+- .Vt
+- updateMission
 
 ## God Nodes (most connected - your core abstractions)
-1. `$` - 92 edges
-2. `h()` - 74 edges
-3. `PaperTest` - 67 edges
-4. `sim_trade()` - 41 edges
-5. `clear()` - 38 edges
-6. `cmd_buy()` - 30 edges
-7. `handle()` - 29 edges
-8. `cmd_short()` - 27 edges
-9. `cmd_monitor()` - 27 edges
-10. `boot()` - 27 edges
+1. `$` - 118 edges
+2. `h()` - 89 edges
+3. `ji` - 81 edges
+4. `ni` - 80 edges
+5. `si` - 75 edges
+6. `a()` - 71 edges
+7. `PaperTest` - 67 edges
+8. `Xn` - 63 edges
+9. `zt` - 62 edges
+10. `clear()` - 53 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `Review mode (`mode: "review"`, once a day after the US close)` --references--> `active()`  [INFERRED]
   dashboard/tradingbot.md → .claude/skills/trader-alerts/alerts.py
-- `Each cycle — do these steps in order` --references--> `verdict()`  [INFERRED]
-  dashboard/tradingbot.md → .claude/skills/trader-timemachine/timemachine.py
+- `Each cycle — do these steps in order` --references--> `sell()`  [INFERRED]
+  dashboard/tradingbot.md → .claude/skills/trading-memory/test_memory.py
 - `E. Simulation skill — `.claude/skills/trading-sim/` (SKILL.md + sim.py, stdlib only)` --references--> `kelly()`  [INFERRED]
   dashboard/CONTRACT-v2.md → .claude/skills/trading-sim/sim.py
 - `Step 3: read a report` --references--> `fetch()`  [INFERRED]
@@ -121,31 +200,31 @@
 ## Import Cycles
 - None detected.
 
-## Communities (77 total, 5 thin omitted)
+## Communities (163 total, 62 thin omitted)
 
 ### Community 0 - "paper.py"
-Cohesion: 0.07
-Nodes (75): append_jsonl(), build_parser(), buy_fill(), check_halt(), clock_market(), close_position(), cmd_buy(), cmd_cover() (+67 more)
+Cohesion: 0.06
+Nodes (84): Example: the reel, Safety, Setup A: Alpaca (official MCP server, Claude Desktop), Setup B: Interactive Brokers (connector in Claude's directory), Steps: the entry, Steps: while it is open, and out by the close, trader-broker, What it never does (+76 more)
 
 ### Community 1 - "scan.py"
 Cohesion: 0.05
-Nodes (52): _absorb(), build_universe(), chart_path(), classify(), clock_label(), cmd_daily(), cmd_orb(), confirm() (+44 more)
+Nodes (50): _absorb(), build_universe(), chart_path(), classify(), clock_label(), cmd_daily(), cmd_orb(), confirm() (+42 more)
 
 ### Community 2 - "datetime"
 Cohesion: 0.06
 Nodes (48): ampm(), bar_line(), chart_path(), chart_range(), cmd_check(), cmd_watch(), emit(), on_trigger() (+40 more)
 
 ### Community 3 - "timemachine.py"
-Cohesion: 0.18
+Cohesion: 0.17
 Nodes (11): chart_url(), eastern_offset(), eastern_to_utc(), fetch_chart(), _get(), _nth_sunday(), parse_bars(), parse_now() (+3 more)
 
 ### Community 4 - "json"
-Cohesion: 0.12
-Nodes (24): AlertError, cmd_check(), cmd_list(), cmd_quote(), cmd_reset(), _dedupe(), eastern_offset(), eastern_to_utc() (+16 more)
+Cohesion: 0.09
+Nodes (35): active(), AlertError, cmd_add(), cmd_check(), cmd_clock(), cmd_list(), cmd_quote(), cmd_reset() (+27 more)
 
 ### Community 5 - "news.py"
-Cohesion: 0.13
-Nodes (18): cik_map(), collect(), collect_moves(), dedupe(), fingerprint(), _json_ready(), load_json(), _local() (+10 more)
+Cohesion: 0.08
+Nodes (28): cik_map(), collect(), collect_moves(), dedupe(), eastern_offset(), Fetcher, fingerprint(), _json_ready() (+20 more)
 
 ### Community 6 - "ticket.py"
 Cohesion: 0.09
@@ -164,56 +243,56 @@ Cohesion: 0.07
 Nodes (35): allocate(), bracket_order(), eastern_offset(), eastern_to_utc(), _f(), fresh_price(), load_config(), load_prices() (+27 more)
 
 ### Community 10 - "$"
-Cohesion: 0.12
-Nodes (46): fmtWhenET(), hideTip(), levelOf(), meter(), pnl(), showTip(), signed(), signedMoney() (+38 more)
+Cohesion: 0.11
+Nodes (53): $, clockPT(), etWallTime(), fmtET(), fmtETRange(), hideTip(), LEVEL_ICON, levelOf() (+45 more)
 
 ### Community 12 - "ptr.py"
-Cohesion: 0.12
-Nodes (18): describe(), download(), _fetch_and_read(), load_index(), load_state(), main(), member_match(), new_since() (+10 more)
+Cohesion: 0.11
+Nodes (23): _amount(), describe(), download(), _fetch_and_read(), _finish(), iso(), load_index(), load_state() (+15 more)
 
 ### Community 13 - "app.js"
-Cohesion: 0.13
-Nodes (36): boot(), CHAIN, composePreview(), connectGlobal(), createRun(), FALLBACK_TITLES, fieldValues, flashNode() (+28 more)
+Cohesion: 0.19
+Nodes (23): boot(), checkHealth(), connectGlobal(), createRun(), flashNode(), highlightSkills(), loadRuns(), nodeEl() (+15 more)
 
 ### Community 14 - "server.mjs"
-Cohesion: 0.04
-Nodes (51): ALLOWED_HOSTS, ALLOWED_ORIGINS, BRAIN_PATH, calCache, childEnv, CLAUDE, computeUsage(), config (+43 more)
+Cohesion: 0.03
+Nodes (64): ALLOWED_HOSTS, ALLOWED_ORIGINS, ANN_KINDS, BRAIN_PATH, calCache, CHART_INTERVALS, CHART_PY, CHART_RANGES (+56 more)
 
 ### Community 15 - "facts.py"
-Cohesion: 0.10
-Nodes (23): analyse(), changes(), clean_title(), _date(), exhibit_name(), facts_for(), FactsError, latest_filings() (+15 more)
+Cohesion: 0.08
+Nodes (25): analyse(), changes(), clean_title(), _date(), exhibit_name(), facts_for(), FactsError, Fetcher (+17 more)
 
-### Community 16 - "h"
-Cohesion: 0.23
-Nodes (27): alertsCard(), brokerCard(), card(), chartW(), entryCard(), fanSvg(), historyBlock(), journalCard() (+19 more)
+### Community 16 - "app.js"
+Cohesion: 0.11
+Nodes (48): alertsCard(), brokerCard(), card(), CHAIN, chartW(), composePreview(), entryCard(), FALLBACK_TITLES (+40 more)
 
 ### Community 17 - "usage.js"
-Cohesion: 0.25
-Nodes (18): dataTable(), niceStepFn(), widthOf(), barChart(), dayLabel(), days(), initUsage(), load() (+10 more)
+Cohesion: 0.17
+Nodes (25): dataTable(), niceStepFn(), s(), widthOf(), currentTab(), initTabs(), listeners, onTab() (+17 more)
 
 ### Community 18 - "startProcess"
-Cohesion: 0.16
-Nodes (25): addTokens(), blockText(), buildArgs(), claudeUsageTokens(), detectSkill(), emit(), eventsPath(), firstStr() (+17 more)
+Cohesion: 0.15
+Nodes (26): addTokens(), blockText(), broadcastGlobal(), buildArgs(), claudeUsageTokens(), detectSkill(), emit(), eventsPath() (+18 more)
 
 ### Community 19 - "sim_ruin"
 Cohesion: 0.10
 Nodes (17): growth_rate(), kelly(), sim_ruin(), Honest limits, How it works, rank: sorting is code, not judgment, Testing, trade: the TAKE / SKIP gate (+9 more)
 
 ### Community 20 - "sim.py"
-Cohesion: 0.14
-Nodes (18): bars_per_year(), eastern_offset(), fmt_portfolio(), fmt_rank(), fmt_ruin(), fmt_trade(), _get(), main() (+10 more)
+Cohesion: 0.12
+Nodes (22): bars_per_year(), cache_dir(), eastern_offset(), fetch_chart(), fmt_portfolio(), fmt_rank(), fmt_ruin(), fmt_trade() (+14 more)
 
 ### Community 21 - "stream.js"
 Cohesion: 0.22
 Nodes (22): renderRunHead(), runUsageText(), fmtClock(), fmtCompact(), fmtDur(), renderBotRunHead(), classifyTool(), costText() (+14 more)
 
 ### Community 22 - "sim_trade"
-Cohesion: 0.18
-Nodes (8): _fixture_rows(), rel_moves(), run_bootstrap(), sim_trade(), walk_history(), args(), Short, TradeGate
+Cohesion: 0.19
+Nodes (7): rel_moves(), run_bootstrap(), sim_trade(), walk_history(), args(), Short, TradeGate
 
 ### Community 23 - "SimError"
-Cohesion: 0.16
-Nodes (9): atr_pct(), fetch_chart(), _fixture(), load_bars(), parse_chart(), parse_option_spec(), read_json(), SimError (+1 more)
+Cohesion: 0.23
+Nodes (7): atr_pct(), _fixture(), _fixture_rows(), load_bars(), parse_chart(), parse_option_spec(), SimError
 
 ### Community 24 - "trading-crypto"
 Cohesion: 0.14
@@ -232,12 +311,12 @@ Cohesion: 0.13
 Nodes (14): A. `breakout_20d` — 20-day closing-high breakout, B. `bull_flag` — flag after a >10% pole, 5-day tight range, C. `reclaim_ma20` — close back above the 20-day average, Commands (project root), D. `oversold_bounce` — RSI(14) < 30 yesterday, closed up today, Daily quota interplay, E. `breakdown_short` — 20-day closing-low breakdown (very high confidence only), Failure modes (+6 more)
 
 ### Community 28 - "handle"
-Cohesion: 0.15
-Nodes (24): activeMission(), bad(), broadcastGlobal(), handle(), hermesVersion(), HttpError, listTrader(), walk() (+16 more)
+Cohesion: 0.19
+Nodes (24): addAnnotation(), bad(), chartData(), chartInds(), chartInterval(), chartPy(), chartRange(), chartSim() (+16 more)
 
 ### Community 29 - "dev.js"
-Cohesion: 0.22
-Nodes (25): D, devOnEvent(), devOnRun(), discard(), initDev(), latestDevRun(), load(), loadDiff() (+17 more)
+Cohesion: 0.21
+Nodes (24): D, devOnEvent(), devOnRun(), discard(), initDev(), latestDevRun(), load(), loadDiff() (+16 more)
 
 ### Community 30 - "trader-scanner"
 Cohesion: 0.17
@@ -252,32 +331,36 @@ Cohesion: 0.17
 Nodes (11): Account-size reality ($500), Commands (project root), Exercise, assignment, settlement, Failure modes, Greeks in one table (long option holder's view), Managing an open option (each cycle), OCC symbol (how Yahoo and the paper broker name a contract), Procedure (call example; puts mirror it) (+3 more)
 
 ### Community 33 - "trading-playbook — reference"
-Cohesion: 0.17
-Nodes (11): 1. Expectancy, R and why small losses matter, 2. Risk of ruin and Kelly, 3. Sizing details, 4. Checklists, 5. Stop-management detail, 6. Psychology rules (what 20 years teaches), 7. Escalation question templates (keep them precise, include numbers), Post-trade (+3 more)
+Cohesion: 0.18
+Nodes (10): 2. Risk of ruin and Kelly, 3. Sizing details, 4. Checklists, 5. Stop-management detail, 6. Psychology rules (what 20 years teaches), 7. Escalation question templates (keep them precise, include numbers), Post-trade, Pre-session (first cycle of the day) (+2 more)
+
+### Community 34 - "test_chart.py"
+Cohesion: 0.14
+Nodes (8): cache_dir(), Bars, Base, daily_rows(), Levels, quiet(), Snapshot, Store
 
 ### Community 35 - "createTradingbotRun"
-Cohesion: 0.14
-Nodes (28): busyMessage(), composeRun(), createDevRun(), createRun(), createTradingbotRun(), enqueue(), escalationsToday(), findOnPath() (+20 more)
+Cohesion: 0.16
+Nodes (29): busyMessage(), cleanText(), composeRun(), createAnalysisRun(), createDevRun(), createRun(), createTradingbotRun(), enqueue() (+21 more)
 
 ### Community 36 - "trader-budget"
 Cohesion: 0.18
 Nodes (10): Example: the reel, Rules, Safety, Step 1: set the rules once, Step 2: size the trade, Step 3: show the user, trader-budget, Weights mode (kept from v1) (+2 more)
 
 ### Community 37 - "memory.js"
-Cohesion: 0.15
-Nodes (22): fmtIn(), initMemory(), KIND_LABEL, kindBadge(), lessonMeta(), loadMemory(), loadMission(), localInputValue() (+14 more)
+Cohesion: 0.19
+Nodes (20): fmtAgo(), fmtIn(), fmtWhenET(), initMemory(), KIND_LABEL, kindBadge(), lessonMeta(), loadMemory() (+12 more)
 
-### Community 38 - "cmd_add"
-Cohesion: 0.18
-Nodes (10): active(), cmd_add(), evaluate(), _hhmm(), _n(), _rang_today(), ring_time(), rules_from_plan() (+2 more)
+### Community 38 - "qn"
+Cohesion: 0.16
+Nodes (7): Dn(), In(), kn(), Rn(), tn, Vn(), xn()
 
 ### Community 39 - "Server"
 Cohesion: 0.18
 Nodes (10): Agent runner, API, Data shapes in `trader/` (for viz), Event (SSE `data:` JSON lines, also appended to `<id>.jsonl`), Files, OpenTraderDaily dashboard — build contract, Prompt composition (server-side), Run object (+2 more)
 
-### Community 40 - "trader-broker"
-Cohesion: 0.20
-Nodes (9): Example: the reel, Safety, Setup A: Alpaca (official MCP server, Claude Desktop), Setup B: Interactive Brokers (connector in Claude's directory), Steps: the entry, Steps: while it is open, and out by the close, trader-broker, What it never does (+1 more)
+### Community 40 - "lightweight-charts.standalone.production.js"
+Cohesion: 0.05
+Nodes (30): an(), as(), be(), bs(), ce(), ds(), Es(), f() (+22 more)
 
 ### Community 41 - "trader-risk"
 Cohesion: 0.20
@@ -292,8 +375,8 @@ Cohesion: 0.20
 Nodes (9): 1. Why the opening range works (and when it doesn't), 2. Stops for day trades, 3. Targets, 4. VWAP (concept), 5. Market internals and context, 6. Halts and news shocks, 7. PDT details (historic and current), 8. Quota trades: honest framing (+1 more)
 
 ### Community 44 - "memory.py"
-Cohesion: 0.08
-Nodes (47): build_digest(), build_trades(), _clip(), cmd_add(), cmd_digest(), cmd_list(), cmd_promote(), cmd_retire() (+39 more)
+Cohesion: 0.05
+Nodes (54): build_digest(), build_trades(), _clip(), cmd_add(), cmd_digest(), cmd_list(), cmd_promote(), cmd_retire() (+46 more)
 
 ### Community 45 - "trader-exit"
 Cohesion: 0.22
@@ -311,13 +394,9 @@ Nodes (8): 1. What a swing trade is, 2. Overnight gap risk and the 15% rule, 3. 
 Cohesion: 0.22
 Nodes (8): Before EVERY buy: run the simulation gate, Commands, Escalation, More hard rules (code-enforced), Shorting: only when confidence is very high, Sizing under the 15% rule, THE RULE: never lose more than 15% on any trade, trader-paper
 
-### Community 49 - "monitorTick"
-Cohesion: 0.21
-Nodes (12): downsample(), getMarket(), memoryDigestText(), memorySnapshot(), monitorTick(), paperAccountExists(), paperSnapshot(), readJsonl() (+4 more)
-
-### Community 50 - "MemoryTest"
-Cohesion: 0.12
-Nodes (11): main(), parser(), buy(), losing_orb(), MemoryTest, sell(), winning_pullback(), Each cycle — do these steps in order (+3 more)
+### Community 49 - "pollChart"
+Cohesion: 0.15
+Nodes (18): alignLastBar(), downsample(), getMarket(), isCryptoSym(), isExtended(), isRegular(), marketMode(), memoryDigestText() (+10 more)
 
 ### Community 51 - "OpenTraderDaily"
 Cohesion: 0.33
@@ -340,8 +419,8 @@ Cohesion: 0.40
 Nodes (4): Commands (project root; every command takes `--json`), How it works, trading-memory, Writing a good lesson (one sentence or two, <= 600 chars)
 
 ### Community 58 - "json"
-Cohesion: 0.24
-Nodes (6): ask(), AskError, _err_body(), follow(), main(), request_json()
+Cohesion: 0.23
+Nodes (9): ask(), AskError, _err_body(), follow(), main(), request_json(), build_parser(), add() (+1 more)
 
 ### Community 59 - "trader-pelosi"
 Cohesion: 0.18
@@ -351,41 +430,33 @@ Nodes (10): Example: a real alert, Safety, Step 1: what has been filed, Step 2: 
 Cohesion: 0.24
 Nodes (6): bs_inverse_S(), bs_price(), implied_vol(), ncdf(), parse_horizon(), run_gbm()
 
-### Community 61 - "$"
-Cohesion: 0.15
-Nodes (20): checkHealth(), fmtMins(), sessionNow(), tickClock(), $, clockPT(), etWallTime(), FINAL (+12 more)
-
-### Community 62 - "market_status"
-Cohesion: 0.40
-Nodes (4): cmd_clock(), market_status(), session(), trading_day()
+### Community 61 - "analysis.js"
+Cohesion: 0.07
+Nodes (77): A, addLine(), aligned(), analysisOnEvent(), analysisOnRun(), applyBar(), applyVisibility(), ask() (+69 more)
 
 ### Community 63 - "summarize"
 Cohesion: 0.33
 Nodes (5): history_stats(), pct(), T_at(), valuer(), summarize()
 
 ### Community 64 - "trader-entry"
-Cohesion: 0.20
-Nodes (9): Example: the reel, Rules, Safety, Steps, The rule, trader-entry, What it never does, What it reads and writes (+1 more)
+Cohesion: 0.22
+Nodes (8): Example: the reel, Rules, Safety, Steps, The rule, trader-entry, What it never does, What it reads and writes
 
 ### Community 65 - "sim_rank"
-Cohesion: 0.19
-Nodes (7): build_parser(), short_reason(), sim_rank(), Base, CLI, Portfolio, Rank
+Cohesion: 0.43
+Nodes (4): build_parser(), short_reason(), sim_rank(), Rank
 
 ### Community 67 - "time_machine"
 Cohesion: 0.17
 Nodes (7): build_pool(), clock24(), full_sessions(), pct(), simulate(), split_sessions(), time_machine()
 
 ### Community 68 - "verdict"
-Cohesion: 0.20
-Nodes (8): clock12(), lean(), pc(), report(), _until12(), verdict(), verdict_notes(), The mandatory decision sequence (every new trade, in order)
+Cohesion: 0.17
+Nodes (9): lean(), _until12(), verdict(), verdict_notes(), The mandatory decision sequence (every new trade, in order), Each cycle — do these steps in order, Hard rules (never break), Review mode (`mode: "review"`, once a day after the US close) (+1 more)
 
 ### Community 69 - "compute"
 Cohesion: 0.20
 Nodes (7): cmd_chart(), cmd_run(), compute(), main(), read_offline(), render_chart(), _write()
-
-### Community 70 - "re"
-Cohesion: 0.29
-Nodes (6): mention_patterns(), tag(), _amount(), _finish(), iso(), parse_ptr_text()
 
 ### Community 71 - "TMError"
 Cohesion: 0.27
@@ -395,41 +466,165 @@ Nodes (6): chart_result(), load_plan(), normalize_plan(), _num(), parse_clock(),
 Cohesion: 0.25
 Nodes (5): cents_away(), history_replay(), opening_range(), resolve_rule(), rule_stop()
 
-### Community 73 - "trader-analyst"
+### Community 74 - ".el"
+Cohesion: 0.18
+Nodes (4): ai(), hi(), li(), oi()
+
+### Community 75 - "dn"
+Cohesion: 0.14
+Nodes (5): cn(), d(), dn, ln(), on()
+
+### Community 76 - "h"
+Cohesion: 0.17
+Nodes (4): h(), P, ps(), qr()
+
+### Community 78 - "chart.py"
+Cohesion: 0.11
+Nodes (31): bad(), _clip(), cmd_analysis(), cmd_annotate(), cmd_annotations(), cmd_clear(), cmd_save_analysis(), data_dir() (+23 more)
+
+### Community 81 - "bt"
+Cohesion: 0.18
+Nodes (4): bt, kr(), Lr(), zr()
+
+### Community 83 - "fn"
+Cohesion: 0.10
+Nodes (5): fn(), Jn, $n(), pn(), v()
+
+### Community 85 - "Indicators"
+Cohesion: 0.13
+Nodes (12): bollinger(), compute_series(), ema(), macd(), rsi(), sma(), to_series(), true_range() (+4 more)
+
+### Community 87 - "Dt"
+Cohesion: 0.09
+Nodes (4): C, Dt, R, T()
+
+### Community 89 - "it"
+Cohesion: 0.08
+Nodes (10): Ar(), Er, it, js(), nt, Pi(), qs(), Ri() (+2 more)
+
+### Community 90 - "ht"
+Cohesion: 0.17
+Nodes (3): at, ht, rt
+
+### Community 91 - ".i"
+Cohesion: 0.09
+Nodes (10): cs(), D, e(), fs(), I, s(), Se(), un() (+2 more)
+
+### Community 92 - "ChartError"
+Cohesion: 0.17
+Nodes (12): bars_payload(), ChartError, et_date(), fetch_chart(), _fixture(), _fixture_bars(), _get(), is_crypto() (+4 more)
+
+### Community 93 - "mr"
+Cohesion: 0.15
+Nodes (8): br(), gr, ii(), Ir(), mr, pr(), Tr(), vr()
+
+### Community 101 - "Ee"
+Cohesion: 0.10
+Nodes (3): Ee, Ie(), ze
+
+### Community 102 - "vi"
+Cohesion: 0.25
+Nodes (3): pi, ti(), vi
+
+### Community 104 - "snapshot"
+Cohesion: 0.19
+Nodes (10): atr(), cluster(), compute_levels(), _last(), pivots(), px(), ref_levels(), rma() (+2 more)
+
+### Community 107 - "cr"
+Cohesion: 0.17
+Nodes (4): cr, dr(), fr(), ur
+
+### Community 113 - "ft"
+Cohesion: 0.12
+Nodes (7): di(), dt(), ft, he, qi(), ui(), yi()
+
+### Community 116 - "test_sim.py"
+Cohesion: 0.24
+Nodes (4): Base, CLI, Portfolio, series()
+
+### Community 117 - "p"
+Cohesion: 0.18
+Nodes (5): bi(), Fe, me(), p(), ve()
+
+### Community 119 - "x"
+Cohesion: 0.11
+Nodes (9): 1. Expectancy, R and why small losses matter, b(), c(), K, ki(), q(), Q, u() (+1 more)
+
+### Community 120 - "qn"
+Cohesion: 0.10
+Nodes (3): jn(), qn, yn()
+
+### Community 121 - "nr"
+Cohesion: 0.16
+Nodes (3): nr, sr, tr
+
+### Community 122 - "Ge"
+Cohesion: 0.20
+Nodes (3): Ce, Ge, Re
+
+### Community 123 - "OpenTraderDaily dashboard redesign — design"
+Cohesion: 0.18
+Nodes (10): Anti-goals (failure even if it "works"), Approaches considered, Builder's calls (Claude's proposals, not user-approved specifics), Constraints, Decided with the user, Goals, Intent, Non-goals (+2 more)
+
+### Community 124 - ".Em"
+Cohesion: 0.22
+Nodes (4): Gn(), Mn(), z(), Zn()
+
+### Community 127 - "datetime"
+Cohesion: 0.36
+Nodes (5): eastern_offset(), eastern_to_utc(), _nth_sunday(), eastern_offset(), _nth_sunday()
+
+### Community 128 - "je"
+Cohesion: 0.09
+Nodes (5): gt, H, je, W, wt
+
+### Community 139 - "trader-chart"
+Cohesion: 0.33
+Nodes (5): Commands, Data and files, Indicator definitions, Rule for TradingBot (and Claude on the paper desk), trader-chart
+
+### Community 146 - ".S_"
+Cohesion: 0.18
+Nodes (3): ci(), fi(), _i()
+
+### Community 147 - "v3 — Stock Analysis tab (TradingView Lightweight Charts + shared chart data for TradingBot)"
+Cohesion: 0.50
+Nodes (3): A. Skill `.claude/skills/trader-chart/` (SKILL.md, chart.py, test_chart.py) — Python stdlib, B. Server + UI, v3 — Stock Analysis tab (TradingView Lightweight Charts + shared chart data for TradingBot)
+
+### Community 148 - "clock12"
+Cohesion: 0.67
+Nodes (3): clock12(), pc(), report()
+
+### Community 155 - "trader-analyst"
 Cohesion: 0.25
 Nodes (7): Example: the reel's stock, Safety, Steps, The rules, trader-analyst, What it never does, What it reads and writes
 
-### Community 74 - "NewsError"
-Cohesion: 0.25
-Nodes (3): Fetcher, NewsError, parse_chart()
-
-### Community 75 - "trader-news"
+### Community 156 - "trader-news"
 Cohesion: 0.25
 Nodes (7): Example: the reel, Safety, Steps, The rules, trader-news, What it never does, What it reads and writes
 
-### Community 76 - "to_eastern"
-Cohesion: 0.33
-Nodes (5): eastern_offset(), _nth_sunday(), render(), render_moves(), to_eastern()
+### Community 162 - "updateMission"
+Cohesion: 0.60
+Nodes (5): activeMission(), missionSnapshot(), readMission(), updateMission(), writeMission()
 
 ## Knowledge Gaps
 - **2 isolated node(s):** `cmd`, `@playwright/mcp`
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 598 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **5 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1008 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **62 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `PaperTest` connect `PaperTest` to `paper.py`, `os`?**
-  _High betweenness centrality (0.045) - this node is a cross-community bridge._
+- **Why does `PaperTest` connect `PaperTest` to `paper.py`, `test_chart.py`?**
+  _High betweenness centrality (0.017) - this node is a cross-community bridge._
 - **What connects `cmd`, `@playwright/mcp` to the rest of the system?**
   _2 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `paper.py` be split into smaller, more focused modules?**
-  _Cohesion score 0.0702776159968938 - nodes in this community are weakly interconnected._
-- **Why does `close_position()` connect `paper.py` to `trader-broker`?**
-  _High betweenness centrality (0.017) - this node is a cross-community bridge._
+  _Cohesion score 0.059845559845559844 - nodes in this community are weakly interconnected._
+- **Why does `de` connect `de` to `rs`, `Ee`, `lightweight-charts.standalone.production.js`, `h`, `j`, `ft`, `.constructor`, `.i`?**
+  _High betweenness centrality (0.015) - this node is a cross-community bridge._
 - **Should `scan.py` be split into smaller, more focused modules?**
-  _Cohesion score 0.0519219736087206 - nodes in this community are weakly interconnected._
-- **Why does `sec_user_agent()` connect `news.py` to `trader-analyst`, `trader-news`?**
-  _High betweenness centrality (0.012) - this node is a cross-community bridge._
+  _Cohesion score 0.054746835443037975 - nodes in this community are weakly interconnected._
+- **Why does `si` connect `.Bo` to `a`, `qn`, `lightweight-charts.standalone.production.js`, `.el`, `.S_`, `.constructor`?**
+  _High betweenness centrality (0.015) - this node is a cross-community bridge._
 - **Should `datetime` be split into smaller, more focused modules?**
-  _Cohesion score 0.06260406260406261 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.06049213943950786 - nodes in this community are weakly interconnected._

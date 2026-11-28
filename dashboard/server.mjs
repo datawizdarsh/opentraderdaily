@@ -668,6 +668,7 @@ function registerRun(run) {
 async function createRun(body) {
   if (body && typeof body === 'object' && body.kind === 'tradingbot') return createTradingbotRun({ source: 'user', prompt: body.prompt });
   if (body && typeof body === 'object' && body.kind === 'hermes-dev') return createDevRun(body);
+  if (body && typeof body === 'object' && body.kind === 'tradingbot-analysis') return createAnalysisRun(body);
   const c = composeRun(body);
   const source = body.source == null || body.source === '' ? 'user' : body.source;
   if (!RUN_SOURCES.has(source)) throw bad(`unknown source: ${source}`);
@@ -729,6 +730,7 @@ async function createTradingbotRun({ source = 'user', prompt, mode } = {}) {
 function busyMessage() {
   const cur = hermesRunning();
   if (cur && cur.run.kind === 'hermes-dev') return 'a TradingBot dev run is active — wait for it to finish';
+  if (cur && cur.run.kind === 'tradingbot-analysis') return `a TradingBot analysis run (${cur.run.symbol}) is active — wait for it to finish`;
   return 'a TradingBot cycle is already running';
 }
 
@@ -1401,6 +1403,267 @@ async function listTrader() {
   return { exists: true, files };
 }
 
+// ---------- Stock Analysis: chart.py (trader-chart skill) + sim overlay ----------
+// Every value from a request is validated against an allow-list/regex and passed as its own execFile argv
+// element (option values as --flag=value so a leading "-" can never become an option). No shell anywhere.
+const CHART_PY = path.join(SKILLS_DIR, 'trader-chart', 'chart.py');
+const SIM_PY = path.join(SKILLS_DIR, 'trading-sim', 'sim.py');
+const CHART_MISSING = 'trader-chart skill not installed yet (.claude/skills/trader-chart/chart.py)';
+const SYMBOL_RE = /^[A-Za-z0-9.^=][A-Za-z0-9.^=\-]{0,19}$/;
+const CHART_INTERVALS = ['1m', '5m', '15m', '30m', '1h', '1d', '1wk'];
+const CHART_RANGES = ['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y'];
+const DEFAULT_RANGE = { '1m': '1d', '5m': '5d', '15m': '5d', '30m': '1mo', '1h': '1mo', '1d': '6mo', '1wk': '2y' };
+const STREAM_RANGE = { '1m': '1d', '5m': '1d', '15m': '5d', '30m': '5d', '1h': '5d', '1d': '5d', '1wk': '1mo' };
+const IND_RE = /^(?:sma\d{1,3}|ema\d{1,3}|bb\d{1,3}|rsi\d{1,3}|atr\d{1,3}|vwap|macd)$/;
+const INTRADAY = new Set(['1m', '5m', '15m', '30m', '1h']);
+const isCryptoSym = s => /-(USD|USDT|USDC|EUR|GBP|CAD|BTC|ETH)$/i.test(s);
+
+// Yahoo stamps the still-forming last bar with the latest trade time (e.g. 03:09:21) instead of its bucket start
+// (03:09:00), so every poll would look like a new candle. Snap it onto prev.t + k*step, merging when k == 0.
+const INTERVAL_SEC = { '1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '1d': 86400, '1wk': 604800 };
+function alignLastBar(bars, interval) {
+  const step = INTERVAL_SEC[interval];
+  if (!Array.isArray(bars) || bars.length < 2 || !step) return bars;
+  const last = bars.at(-1), prev = bars.at(-2);
+  const lt = Number(last?.t), pt = Number(prev?.t);
+  if (!Number.isFinite(lt) || !Number.isFinite(pt) || lt <= pt) return bars;
+  const k = Math.floor((lt - pt) / step);
+  if (k >= 1) {
+    const bucket = pt + k * step;
+    return bucket === lt ? bars : [...bars.slice(0, -1), { ...last, t: bucket }];
+  }
+  const n = v => (Number.isFinite(Number(v)) ? Number(v) : null);
+  const merged = { ...prev, h: Math.max(n(prev.h) ?? -Infinity, n(last.h) ?? -Infinity), l: Math.min(n(prev.l) ?? Infinity, n(last.l) ?? Infinity), c: n(last.c) ?? prev.c, v: (n(prev.v) || 0) + (n(last.v) || 0) };
+  return [...bars.slice(0, -2), merged];
+}
+function chartSymbol(v) {
+  const s = typeof v === 'string' ? v.trim() : '';
+  if (!SYMBOL_RE.test(s)) throw bad('symbol must match ^[A-Za-z0-9.^=-]{1,20}$ (and not start with "-")');
+  return s.toUpperCase();
+}
+function chartInterval(v, dflt = '1d') {
+  const s = v == null || v === '' ? dflt : String(v);
+  if (!CHART_INTERVALS.includes(s)) throw bad(`interval must be one of ${CHART_INTERVALS.join(', ')}`);
+  return s;
+}
+function chartRange(v, interval) {
+  const s = v == null || v === '' ? DEFAULT_RANGE[interval] : String(v);
+  if (!CHART_RANGES.includes(s)) throw bad(`range must be one of ${CHART_RANGES.join(', ')}`);
+  return s;
+}
+function chartInds(v) {
+  if (v == null || v === '') return [];
+  const list = [...new Set(String(v).split(',').map(x => x.trim().toLowerCase()).filter(Boolean))];
+  if (list.length > 12) throw bad('at most 12 indicators');
+  for (const x of list) if (!IND_RE.test(x)) throw bad(`unknown indicator: ${x}`);
+  return list;
+}
+/** Runs chart.py; throws HttpError on failure (503 missing, 400 rejected, 502 data/other). */
+async function chartPy(args, timeoutMs = 45000) {
+  if (!fs.existsSync(CHART_PY)) throw new HttpError(503, CHART_MISSING);
+  const r = await runPy(CHART_PY, args, timeoutMs);
+  if (r.code === 0 && r.json && typeof r.json === 'object') return r.json;
+  const msg = (r.json && (r.json.error || r.json.message)) || r.error || 'chart.py failed';
+  throw new HttpError(r.code === 2 ? 400 : 502, String(msg));
+}
+async function chartData(q) {
+  const symbol = chartSymbol(q.get('symbol'));
+  const interval = chartInterval(q.get('interval'));
+  const range = chartRange(q.get('range'), interval);
+  const inds = chartInds(q.get('ind'));
+  const prepost = q.get('prepost') == null ? INTRADAY.has(interval) : q.get('prepost') === '1' || q.get('prepost') === 'true';
+  const args = inds.length ? ['indicators', symbol, `--interval=${interval}`, `--range=${range}`, `--ind=${inds.join(',')}`] : ['bars', symbol, `--interval=${interval}`, `--range=${range}`];
+  if (prepost && INTRADAY.has(interval)) args.push('--prepost');
+  const d = await chartPy(args, 60000);
+  if (Array.isArray(d.bars)) d.bars = alignLastBar(d.bars, interval);
+  return d;
+}
+
+// annotations (POST author is always forced to "user")
+const ANN_KINDS = new Set(['level', 'marker', 'note']);
+const cleanText = (s, n) => String(s).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, n);
+async function addAnnotation(q, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('body must be a JSON object');
+  const symbol = chartSymbol(body.symbol ?? q.get('symbol'));
+  const kind = body.kind == null ? 'level' : body.kind;
+  if (!ANN_KINDS.has(kind)) throw bad('kind must be level, marker or note');
+  const price = Number(body.price);
+  if (typeof body.price === 'boolean' || !Number.isFinite(price) || price <= 0 || price > 1e9) throw bad('price must be a positive number');
+  const args = ['annotate', symbol, `--kind=${kind}`, `--price=${price}`, '--author=user'];
+  if (body.time != null && body.time !== '') {
+    const t = Number(body.time);
+    if (!Number.isInteger(t) || t < 0 || t > 4e9) throw bad('time must be unix seconds');
+    args.push(`--time=${t}`);
+  }
+  if (body.text != null && body.text !== '') {
+    if (typeof body.text !== 'string') throw bad('text must be a string');
+    const text = cleanText(body.text, 200);
+    if (text) args.push(`--text=${text}`);
+  }
+  if (body.color != null && body.color !== '') {
+    if (typeof body.color !== 'string' || !/^[a-z][a-z0-9-]{0,19}$/.test(body.color)) throw bad('color must be a role name (lowercase letters)');
+    args.push(`--color=${body.color}`);
+  }
+  const r = await chartPy(args);
+  broadcastGlobal({ type: 'chart', symbol });
+  return r;
+}
+async function deleteAnnotation(q) {
+  const symbol = chartSymbol(q.get('symbol'));
+  const id = q.get('id');
+  const args = ['clear', symbol];
+  if (id != null && id !== '') {
+    if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(id)) throw bad('id must be an annotation id');
+    args.push(`--id=${id}`);
+  } else if (q.get('all') !== '1') throw bad('pass id=<annotation id>, or all=1 to clear every annotation for the symbol');
+  const r = await chartPy(args);
+  broadcastGlobal({ type: 'chart', symbol });
+  return r;
+}
+
+// sim overlay: stop = 1.5 x ATR14 (daily) bounded 0.5..15%, target = 2R; runs sim.py trade (cached 60s)
+const simCache = new Map();
+const lastOf = arr => (Array.isArray(arr) ? [...arr].reverse().find(x => x && Number.isFinite(Number(x.v ?? x.value))) : null);
+async function chartSim(q) {
+  const symbol = chartSymbol(q.get('symbol'));
+  const side = q.get('side') || 'long';
+  if (side !== 'long' && side !== 'short') throw bad('side must be long or short');
+  const horizon = q.get('horizon') || (isCryptoSym(symbol) ? '24h' : '3d');
+  if (!/^(day|[1-9]\d?[dh])$/.test(horizon)) throw bad('horizon must be day, Nd or Nh (N 1-99)');
+  if (!fs.existsSync(SIM_PY)) throw new HttpError(503, 'trading-sim not installed (.claude/skills/trading-sim/sim.py)');
+  const key = `${symbol}|${side}|${horizon}`;
+  const hit = simCache.get(key);
+  if (hit && Date.now() - hit.at < 60_000) return hit.value;
+  const d = await chartPy(['indicators', symbol, '--interval=1d', '--range=3mo', '--ind=atr14']);
+  const bars = Array.isArray(d.bars) ? d.bars : [];
+  const entry = Number(d.last?.price) || Number(bars.at(-1)?.c);
+  const atrPt = lastOf(d.series?.atr14);
+  const atr = atrPt ? Number(atrPt.v ?? atrPt.value) : NaN;
+  if (!(entry > 0) || !(atr > 0)) throw new HttpError(502, 'not enough data for ATR-based sim (need price + ATR14)');
+  const stopPct = Math.min(15, Math.max(0.5, (1.5 * atr / entry) * 100));
+  const dist = entry * stopPct / 100;
+  const r4 = x => Math.round(x * 1e4) / 1e4;
+  const stop = r4(side === 'long' ? entry - dist : entry + dist);
+  const target = r4(side === 'long' ? entry + 2 * dist : entry - 2 * dist);
+  const type = isCryptoSym(symbol) ? 'crypto' : 'stock';
+  const r = await runPy(SIM_PY, ['trade', symbol, `--entry=${r4(entry)}`, `--stop=${stop}`, `--target=${target}`, `--horizon=${horizon}`, `--type=${type}`, `--side=${side}`, '--paths=4000'], 120000);
+  if (!r.json || typeof r.json !== 'object') throw new HttpError(r.code === 2 ? 400 : 502, r.error || 'sim.py failed');
+  const value = { symbol, side, horizon, type, params: { entry: r4(entry), stop, target, atr14: r4(atr), stopPct: Math.round(stopPct * 100) / 100, stopAtr: 1.5, targetR: 2 }, result: r.json };
+  simCache.set(key, { at: Date.now(), value });
+  if (simCache.size > 50) simCache.delete(simCache.keys().next().value);
+  return value;
+}
+
+// live bars: one shared poller per (symbol, interval), regardless of how many viewers; stops with the last viewer
+const chartPollers = new Map();
+const MAX_POLLERS = 8, MAX_STREAM_SUBS = 32;
+async function pollDelayMs(symbol, session) {
+  // chart.py reports last.session: pre|regular|post|closed|24h (24h = crypto)
+  if (session === '24h' || session === 'pre' || session === 'regular' || session === 'post') return 5000;
+  if (session === 'closed') return 60_000;
+  if (isCryptoSym(symbol)) return 5000;
+  const m = await getMarket();
+  const active = m && (isRegular(m) || isExtended(m) || m.session === 'pre' || m.session === 'post');
+  return active ? 5000 : 60_000;
+}
+async function pollChart(p) {
+  if (!p.subs.size) return;
+  try {
+    if (!fs.existsSync(CHART_PY)) throw new Error(CHART_MISSING);
+    const args = ['bars', p.symbol, `--interval=${p.interval}`, `--range=${STREAM_RANGE[p.interval]}`];
+    if (INTRADAY.has(p.interval) && !isCryptoSym(p.symbol)) args.push('--prepost');
+    const r = await runPy(CHART_PY, args, 30000);
+    const bars = Array.isArray(r.json?.bars) ? alignLastBar(r.json.bars, p.interval) : null;
+    if (r.code !== 0 || !bars) throw new Error((r.json && r.json.error) || r.error || 'chart.py bars failed');
+    const bar = bars.at(-1) || null;
+    p.last = { type: 'bar', symbol: p.symbol, interval: p.interval, bar, prev: bars.length > 1 ? bars.at(-2) : null, last: r.json.last ?? null, t: nowIso() };
+    for (const res of p.subs) sseWrite(res, p.last);
+  } catch (e) {
+    for (const res of p.subs) sseWrite(res, { type: 'error', symbol: p.symbol, interval: p.interval, error: String(e.message || e), t: nowIso() });
+  }
+  if (!p.subs.size) return;
+  p.timer = setTimeout(() => pollChart(p), await pollDelayMs(p.symbol, p.last?.last?.session));
+  p.timer.unref?.();
+}
+function chartStream(req, res, q) {
+  const symbol = chartSymbol(q.get('symbol'));
+  const interval = chartInterval(q.get('interval'), '5m');
+  const key = `${symbol}|${interval}`;
+  let p = chartPollers.get(key);
+  const subsTotal = [...chartPollers.values()].reduce((a, x) => a + x.subs.size, 0);
+  if (subsTotal >= MAX_STREAM_SUBS) throw new HttpError(429, 'too many chart streams open');
+  if (!p && chartPollers.size >= MAX_POLLERS) throw new HttpError(429, `at most ${MAX_POLLERS} live charts at once — close another chart`);
+  openSse(req, res);
+  if (!p) {
+    p = { symbol, interval, subs: new Set(), timer: null, last: null };
+    chartPollers.set(key, p);
+    p.subs.add(res);
+    pollChart(p);
+  } else {
+    p.subs.add(res);
+    if (p.last) sseWrite(res, p.last);
+  }
+  const drop = () => {
+    p.subs.delete(res);
+    if (!p.subs.size) { clearTimeout(p.timer); if (chartPollers.get(key) === p) chartPollers.delete(key); }
+  };
+  req.on('close', drop); res.on('close', drop);
+}
+
+// tradingbot-analysis: a Hermes run that analyses one symbol and writes annotations/analysis — it never trades
+const ANALYSIS_PREAMBLE = `You are TradingBot in ANALYSIS-ONLY mode for the human's Stock Analysis tab.
+This run must NEVER trade. Do not open, close, add to, reduce, or modify any position, stop or target; do not reset the
+account or change rules. The only paper.py commands you may run are the read-only ones: status, market, quote.
+Your job: study the chart data below, then record key levels/markers and a written analysis with the chart tool.
+
+Tool use: run every command with the terminal tool in the FOREGROUND and read its output before the next step.
+One command per call. Never invent prices. Work from the project root. Commands you may use (full paths):
+python3 .claude/skills/trader-chart/chart.py snapshot SYM --json
+python3 .claude/skills/trader-chart/chart.py indicators SYM --interval 1d|1h|15m|5m --range 6mo|1mo|5d --ind sma20,sma50,ema9,ema21,rsi14,macd,atr14,bb20,vwap --json
+python3 .claude/skills/trader-chart/chart.py levels SYM --json
+python3 .claude/skills/trader-chart/chart.py annotations SYM --json
+python3 .claude/skills/trader-chart/chart.py annotate SYM --kind level|marker|note --price P [--time UNIX_SECONDS] --text "short label" --author tradingbot --json
+python3 .claude/skills/trader-chart/chart.py save-analysis SYM --text "..." --bias bullish|bearish|neutral --author tradingbot --json
+python3 .claude/skills/trading-sim/sim.py trade SYM --entry E --stop S --target T --horizon day|Nd|Nh --type stock|crypto [--side short] --json
+python3 .claude/skills/trader-news/news.py --tickers SYM --hours 24 --all --json
+
+Procedure:
+1. Read the context (snapshot, levels, ATR-based sim). Optionally check one more timeframe with indicators.
+2. Annotate at most 5 key levels (--kind level) and at most 3 markers/notes that matter for the next session(s).
+   Keep labels short (e.g. "support: May lows", "R: gap fill"). Do not duplicate existing annotations.
+3. Save ONE analysis with save-analysis: trend, momentum (RSI/MACD), key levels, volatility (ATR%), what would
+   change your mind, and a hypothetical plan (entry zone / invalidation / target) clearly labelled "not an order".
+4. Reply with a short summary (<= 12 lines). Times for the human in Vancouver time (PT). Not financial advice.`;
+async function createAnalysisRun(body) {
+  const symbol = chartSymbol(body.symbol);
+  if (body.prompt != null && typeof body.prompt !== 'string') throw bad('prompt must be a string');
+  const extra = cleanText(body.prompt || '', 2000);
+  if (tbStarting || hermesRunning()) throw new HttpError(409, busyMessage());
+  if (!resolveHermes()) throw new HttpError(503, 'Hermes is not installed (expected %LOCALAPPDATA%\\hermes\\bin\\hermes.exe, or set tradingbot.hermesBin in dashboard/config.json)');
+  if (!fs.existsSync(CHART_PY)) throw new HttpError(503, CHART_MISSING);
+  tbStarting = true;
+  try {
+    const q = new URLSearchParams({ symbol });
+    const [snap, levels, sim] = await Promise.all([
+      chartPy(['snapshot', symbol]).catch(e => ({ error: e.message })),
+      chartPy(['levels', symbol]).catch(e => ({ error: e.message })),
+      chartSim(q).catch(e => ({ error: e.message })),
+    ]);
+    const j = (o, n) => trunc(JSON.stringify(o), n);
+    const ctx = `Symbol: ${symbol}\nNow: ${nowIso()} (Vancouver ${new Date().toLocaleString('en-CA', { timeZone: 'America/Vancouver', hour12: false })} PT)\n\n` +
+      `Snapshot (chart.py snapshot --json):\n${j(snap, 9000)}\n\nLevels (chart.py levels --json):\n${j(levels, 5000)}\n\n` +
+      `ATR sim, long, stop 1.5x ATR14, target 2R (sim.py trade --json):\n${j(sim, 6000)}`;
+    const text = `${ANALYSIS_PREAMBLE}\n\n${extra ? `Question from the human (analysis only, still never trade):\n${extra}\n\n` : ''}Context:\n${ctx}`;
+    const tb = config.tradingbot || DEFAULT_TRADINGBOT;
+    const run = { id: newId(), kind: 'tradingbot-analysis', symbol, skill: null, routine: null, variation: null, title: `TradingBot analysis · ${symbol}${extra ? ' · ' + snippet(extra, 30) : ''}`, prompt: text,
+      engine: 'hermes', source: 'user', model: String(tb.model), provider: String(tb.provider),
+      status: 'queued', sessionId: null, createdAt: nowIso(), endedAt: null, costUsd: 0, durationMs: null, tokens: null, activeSkills: [], result: null };
+    const st = registerRun(run);
+    enqueue(st, text, null);
+    return run;
+  } finally { tbStarting = false; }
+}
+
 // ---------- HTTP helpers ----------
 function sendJson(res, code, obj) {
   const body = JSON.stringify(obj);
@@ -1437,7 +1700,7 @@ function openSse(req, res) {
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
-  '.ico': 'image/x-icon', '.webp': 'image/webp', '.woff': 'font/woff', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.map': 'application/json' };
+  '.ico': 'image/x-icon', '.webp': 'image/webp', '.woff': 'font/woff', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.map': 'application/json' };
 const PLACEHOLDER = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OpenTraderDaily</title>
 <style>body{font:15px system-ui,sans-serif;background:#0f1115;color:#e6e6e6;display:grid;place-items:center;min-height:100vh;margin:0}main{max-width:520px;padding:24px}code{color:#8fd}</style></head>
 <body><main><h1>OpenTraderDaily dashboard</h1><p>The server is running, but <code>dashboard/public/index.html</code> doesn't exist yet.</p><p>API: <code>/api/health</code>, <code>/api/skills</code>, <code>/api/routines</code>, <code>/api/runs</code>, <code>/api/trader</code>.</p>
@@ -1453,7 +1716,9 @@ async function serveStatic(req, res, pathname) {
   try {
     const stat = await fsp.stat(file);
     if (!stat.isFile()) throw new Error('not file');
-    const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+    const ext = path.extname(file).toLowerCase();
+    // vendored LICENSE / NOTICE files have no extension: serve them as text
+    const type = MIME[ext] || (!ext && path.dirname(file) === path.join(PUBLIC, 'vendor') ? 'text/plain; charset=utf-8' : 'application/octet-stream');
     res.writeHead(200, { 'Content-Type': type, 'Content-Length': stat.size, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
     if (req.method === 'HEAD') return res.end();
     fs.createReadStream(file).pipe(res);
@@ -1514,6 +1779,26 @@ async function handle(req, res) {
   if (m === 'POST' && p === '/api/dev/test') { await readBody(req); return sendJson(res, 200, await runDevTests()); }
   if (m === 'POST' && p === '/api/dev/merge') return sendJson(res, 200, await mergeDev(await readBody(req)));
   if (m === 'POST' && p === '/api/dev/discard') return sendJson(res, 200, await discardDev(await readBody(req)));
+  if (p === '/api/chart' || p.startsWith('/api/chart/')) {
+    const q = url.searchParams;
+    if (m === 'GET' && p === '/api/chart') return sendJson(res, 200, await chartData(q));
+    if (m === 'GET' && p === '/api/chart/levels') {
+      const symbol = chartSymbol(q.get('symbol'));
+      const interval = chartInterval(q.get('interval'), '1d');
+      return sendJson(res, 200, await chartPy(['levels', symbol, `--interval=${interval}`, `--range=${chartRange(q.get('range') || (interval === '1d' || interval === '1wk' ? '6mo' : null), interval)}`]));
+    }
+    if (m === 'GET' && p === '/api/chart/snapshot') return sendJson(res, 200, await chartPy(['snapshot', chartSymbol(q.get('symbol'))]));
+    if (m === 'GET' && p === '/api/chart/analysis') return sendJson(res, 200, await chartPy(['analysis', chartSymbol(q.get('symbol'))]));
+    if (m === 'GET' && p === '/api/chart/sim') return sendJson(res, 200, await chartSim(q));
+    if (p === '/api/chart/annotations') {
+      if (m === 'GET') return sendJson(res, 200, await chartPy(['annotations', chartSymbol(q.get('symbol'))]));
+      if (m === 'POST') return sendJson(res, 200, await addAnnotation(q, await readBody(req)));
+      if (m === 'DELETE') return sendJson(res, 200, await deleteAnnotation(q));
+    }
+    if (m === 'GET' && p === '/api/chart/stream') return chartStream(req, res, q);
+    if (['/api/chart', '/api/chart/levels', '/api/chart/snapshot', '/api/chart/analysis', '/api/chart/sim', '/api/chart/annotations', '/api/chart/stream'].includes(p)) return sendJson(res, 405, { error: 'method not allowed' });
+    return sendJson(res, 404, { error: 'not found' });
+  }
   if (m === 'GET' && p === '/api/events') {
     openSse(req, res);
     globalSubs.add(res);
@@ -1567,6 +1852,7 @@ setTimeout(() => { schedulerTick(); }, 3000);
 
 function shutdown() {
   clearTimeout(monTimer); clearInterval(schedTimer);
+  for (const p of chartPollers.values()) clearTimeout(p.timer);
   for (const st of runs.values()) if (st.proc) { st.stopping = true; killTree(st.proc); }
   setTimeout(() => process.exit(0), 500).unref();
   server.close();

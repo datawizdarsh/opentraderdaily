@@ -90,6 +90,8 @@ the quota trade or A+ TAKEs), or no time window applies.
   Skip symbols already held (see status positions).
 - For each candidate, in order:
   1. Data: quote + news (`--hours 24`). Earnings/event inside hold → skip.
+     Chart: run `python3 .claude/skills/trader-chart/chart.py snapshot SYM` before any buy/short and respect the
+     saved analysis and levels (bias, support/resistance, annotations); a stop or target that ignores them → re-plan or skip.
   2. Setup: name one setup from the pack. None → skip.
   3. Plan: entry, stop (structure, within the strategy max), target >= 2R (day >= 1.5R).
   4. Gate: `sim.py trade` with those exact numbers. Need `verdict` TAKE.
