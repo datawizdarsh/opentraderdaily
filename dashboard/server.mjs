@@ -1623,7 +1623,7 @@ python3 .claude/skills/trader-chart/chart.py indicators SYM --interval 1d|1h|15m
 python3 .claude/skills/trader-chart/chart.py levels SYM --json
 python3 .claude/skills/trader-chart/chart.py annotations SYM --json
 python3 .claude/skills/trader-chart/chart.py annotate SYM --kind level|marker|note --price P [--time UNIX_SECONDS] --text "short label" --author tradingbot --json
-python3 .claude/skills/trader-chart/chart.py save-analysis SYM --text "..." --bias bullish|bearish|neutral --author tradingbot --json
+python3 .claude/skills/trader-chart/chart.py save-analysis SYM --bias bullish|bearish|neutral --author tradingbot --json --text "ONE line, parts separated by | "
 python3 .claude/skills/trading-sim/sim.py trade SYM --entry E --stop S --target T --horizon day|Nd|Nh --type stock|crypto [--side short] --json
 python3 .claude/skills/trader-news/news.py --tickers SYM --hours 24 --all --json
 
@@ -1631,7 +1631,7 @@ Procedure:
 1. Read the context (snapshot, levels, ATR-based sim). Optionally check one more timeframe with indicators.
 2. Annotate at most 5 key levels (--kind level) and at most 3 markers/notes that matter for the next session(s).
    Keep labels short (e.g. "support: May lows", "R: gap fill"). Do not duplicate existing annotations.
-3. Save ONE analysis with save-analysis: trend, momentum (RSI/MACD), key levels, volatility (ATR%), what would
+3. Save ONE analysis with save-analysis, as ONE single-line command (flags first, --text last, no line breaks inside it; separate parts with " | "): trend, momentum (RSI/MACD), key levels, volatility (ATR%), what would
    change your mind, and a hypothetical plan (entry zone / invalidation / target) clearly labelled "not an order".
 4. Reply with a short summary (<= 12 lines). Times for the human in Vancouver time (PT). Not financial advice.`;
 async function createAnalysisRun(body) {

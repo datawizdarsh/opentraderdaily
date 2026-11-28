@@ -261,5 +261,21 @@ class Snapshot(Base):
         self.assertTrue(p.stdout.startswith("NVDA "))
 
 
+class BiasInference(unittest.TestCase):
+    """An agent that splits save-analysis over lines loses --bias; infer it from the text."""
+
+    def test_explicit_bias_label(self):
+        self.assertEqual(chart.infer_bias("Trend down | bias: bearish | wait"), "bearish")
+
+    def test_single_keyword(self):
+        self.assertEqual(chart.infer_bias("Looks bullish above 150"), "bullish")
+
+    def test_conflicting_keywords_are_neutral(self):
+        self.assertEqual(chart.infer_bias("bullish setup but bearish macro"), "neutral")
+
+    def test_word_boundary(self):
+        self.assertEqual(chart.infer_bias("unbullishness"), "neutral")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -746,8 +746,17 @@ def get_analyses(sym):
     return (read_json(sym_file(sym), {}) or {}).get("analyses", [])
 
 
+def infer_bias(text):
+    """Bias from the text when --bias was not passed (e.g. an agent split the command line)."""
+    m = re.search(r"\bbias\s*[:=]\s*(bullish|bearish|neutral)\b", text, re.I)
+    if m:
+        return m.group(1).lower()
+    hits = {b for b in ("bullish", "bearish") if re.search(r"\b%s\b" % b, text, re.I)}
+    return hits.pop() if len(hits) == 1 else "neutral"
+
+
 def cmd_save_analysis(a):
-    text = (a.text or "").strip()
+    text = re.sub(r"\s*[\r\n]+\s*", " | ", (a.text or "").strip())
     if not text:
         raise bad("--text is required")
     if len(text) > 4000:
@@ -756,7 +765,7 @@ def cmd_save_analysis(a):
         raise bad("--bias must be one of %s" % ", ".join(BIASES))
     if a.author and not WORD_RE.match(a.author):
         raise bad("--author wants a short lowercase word")
-    item = {"id": uuid.uuid4().hex[:8], "time": iso_now(), "text": text, "bias": a.bias or "neutral",
+    item = {"id": uuid.uuid4().hex[:8], "time": iso_now(), "text": text, "bias": a.bias or infer_bias(text),
             "author": a.author or "user"}
     with Lock():
         doc = read_json(sym_file(a.symbol), {}) or {}

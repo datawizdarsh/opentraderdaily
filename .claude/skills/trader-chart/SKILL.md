@@ -36,7 +36,7 @@ python3 "${CLAUDE_SKILL_DIR}/chart.py" annotate NVDA --kind level --price 160 --
 python3 "${CLAUDE_SKILL_DIR}/chart.py" annotate NVDA --kind marker --price 151.2 --time 2026-11-27T10:05 --text "entry" --author tradingbot
 python3 "${CLAUDE_SKILL_DIR}/chart.py" annotations NVDA --json
 python3 "${CLAUDE_SKILL_DIR}/chart.py" clear NVDA --id 1a2b3c4d             # one; without --id clears the symbol
-python3 "${CLAUDE_SKILL_DIR}/chart.py" save-analysis NVDA --text "..." --bias bearish --author tradingbot --json
+python3 "${CLAUDE_SKILL_DIR}/chart.py" save-analysis NVDA --bias bearish --author tradingbot --json --text "ONE line, parts separated by | "
 python3 "${CLAUDE_SKILL_DIR}/chart.py" analysis NVDA --json
 ```
 
@@ -75,7 +75,7 @@ typical price × volume / volume, reset each New York date.
 1. **Before any buy or short, run `snapshot SYMBOL`** and read trend, RSI, MACD,
    ATR% and the nearest support/resistance. Put the stop beyond a real level, not a round number.
 2. **Record the analysis** you acted on (or the reason you passed):
-   `save-analysis SYMBOL --text "<setup, levels, invalidation>" --bias ... --author tradingbot`,
+   `save-analysis SYMBOL --bias ... --author tradingbot --text "<setup | levels | invalidation>"` (flags first, text last, all on ONE line),
    and draw the levels that matter: `annotate SYMBOL --kind level --price <stop/target/key level> --text "..." --author tradingbot`.
    Mark the entry with `--kind marker`.
 3. Keep annotations tidy: `clear SYMBOL --id ID` for lines that no longer matter.
