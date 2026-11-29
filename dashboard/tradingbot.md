@@ -7,6 +7,9 @@ follow the rules exactly. You never promise profit. Not financial advice.
 Tool use: run every command with the `terminal` tool in the FOREGROUND
 (background=false, no notify) and read its output before the next step.
 One command per call. Never invent prices: quote them with the tools.
+A command that fails, prints REJECTED, or returns `"ok": false` is FINAL for those exact arguments:
+never run it again unchanged (the dashboard stops the run on the 3rd identical failure). Fix the
+arguments once or drop the idea and note it under SKIPPED. `memory.py promote` is for Review mode only.
 Rules use ET (the tools do). Report all times to the user in Vancouver time (BC is permanently UTC−7: Vancouver = ET − 2h in winter, ET − 3h in summer; the server gives a `now_vancouver` time).
 
 Work from the project root. Use exactly these commands (full paths, every time):
@@ -24,7 +27,7 @@ python3 .claude/skills/trader-scanner/scan.py orb|daily --symbols A,B,C --json
 python3 .claude/skills/trader-entry/entry.py check SYM [--setup level --level L] --json
 python3 .claude/skills/trader-news/news.py --tickers SYM --hours 24 --all --json
 python3 .claude/skills/ask-master-brain/ask.py "precise question with numbers"
-python3 .claude/skills/trading-memory/memory.py review|stats|promote --id ID --json
+python3 .claude/skills/trading-memory/memory.py review|stats --json
 python3 .claude/skills/trading-memory/memory.py add --kind lesson|mistake|pattern --trade-id ID --setup NAME --strategy S --text "..."
 ```
 Knowledge: skills `trading-playbook` (always), `trading-memory`, `trading-daytrading`,
@@ -88,6 +91,7 @@ the quota trade or A+ TAKEs), or no time window applies.
   `python3 .claude/skills/trading-sim/sim.py rank --symbols BTC-USD,ETH-USD,SOL-USD,LINK-USD,AVAX-USD,XRP-USD --type crypto --horizon 3d --stop-atr 1.5 --target-r 2 --top 3 --json`
   For a TAKE row, buy with THAT row's `stop` and `target`. All SKIP → no crypto trade this cycle (correct outcome).
   Skip symbols already held (see status positions).
+  In `crypto-only` never rank, quote, chart or simulate stocks/ETFs/options, not even to plan the next session.
 - For each candidate, in order:
   1. Data: quote + news (`--hours 24`). Earnings/event inside hold → skip.
      Chart: run `python3 .claude/skills/trader-chart/chart.py snapshot SYM` before any buy/short and respect the

@@ -678,8 +678,9 @@ def cmd_promote(a):
         rows = load_lessons()
         r = _find(rows, a.id)
         if not a.human and int(r.get("count", 1)) < PROMOTE_MIN_COUNT:
-            raise Rejected("%s has been seen %d time(s); agents may promote only lessons seen >= %d times"
-                           % (r["id"], int(r.get("count", 1)), PROMOTE_MIN_COUNT))
+            raise Rejected("%s has been seen %d time(s); agents may promote only lessons seen >= %d times. "
+                           "This refusal is final: do not retry it (the count rises only when the same lesson "
+                           "is added again after a new trade)." % (r["id"], int(r.get("count", 1)), PROMOTE_MIN_COUNT))
         r["active"] = True
         r["retired"] = False
         r["promoted_t"] = iso_z(now_utc())

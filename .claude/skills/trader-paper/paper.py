@@ -731,7 +731,8 @@ def cmd_quote(a):
     quotes, errors = [], []
     m = market_status()
     ext = m["session"] if m["extended_open"] else None
-    for s in a.symbols:
+    symbols = [x.strip() for t in a.symbols for x in t.split(",") if x.strip()]  # agents often pass A,B,C
+    for s in symbols:
         try:
             q = get_quote(s)
             q["type"] = instrument_type(s)

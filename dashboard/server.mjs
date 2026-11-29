@@ -29,6 +29,7 @@ const MEMORY_DIR = process.env.TRADER_MEMORY_DIR ? path.resolve(process.env.TRAD
 const IS_WIN = process.platform === 'win32';
 const MAX_BODY = 64 * 1024;
 const FINAL = new Set(['done', 'error', 'stopped']);
+const LOOP_FAIL_LIMIT = 3; // identical failing tool calls before a Hermes run is stopped
 
 // ---------- config ----------
 const DEFAULT_TRADINGBOT = { enabled: false, model: 'tradingbot', provider: 'ollama', cycleMinutes: 15, cryptoCycleMinutes: 60, extendedCycleMinutes: 30, monitorSeconds: 60, escalationDailyLimit: 5, hermesBin: null, devToolsets: 'terminal,file,skills,web', cycleTimeoutMinutes: 12, devTimeoutMinutes: 45 };
@@ -418,6 +419,7 @@ function startProcess(st, job) {
   st.proc = proc;
   st.run.endedAt = null;
   st.timedOut = null;
+  st.loopNote = null; st.failCounts = null; st.lastToolKey = null;
   if (isHermes) {
     // wall-clock cap: a local model can loop (e.g. re-running paper.py status) long after its work is done
     const tb = config.tradingbot || DEFAULT_TRADINGBOT;
@@ -472,7 +474,7 @@ function startProcess(st, job) {
       st.run.costUsd = 0;
       emit(st, 'result', { text: st.run.result, costUsd: 0, durationMs: null, sessionId: st.run.sessionId, isError: false, tokens: null });
     }
-    if (st.stopping) setStatus(st, 'stopped', { endedAt, ...(st.timedOut ? { note: `timeout after ${st.timedOut} min` } : {}) });
+    if (st.stopping) setStatus(st, 'stopped', { endedAt, ...(st.timedOut ? { note: `timeout after ${st.timedOut} min` } : st.loopNote ? { note: st.loopNote } : {}) });
     else if (st.gotResult && !st.resultError) setStatus(st, 'done', { endedAt });
     else {
       if (!st.gotResult) emit(st, 'stderr', { text: `${isHermes ? 'hermes' : 'claude'} exited with code ${code} without a result` });
@@ -517,6 +519,7 @@ function handleHermesMessage(st, msg) {
       const name = firstStr(msg.name, msg.tool_name, msg.function?.name, msg.tool?.name, msg.tool) || 'tool';
       const input = hermesToolInput(msg);
       emit(st, 'tool', { name, input: input == null ? { raw: trunc(JSON.stringify(msg), 2048) } : truncInput(input) });
+      st.lastToolKey = name + ':' + (typeof input === 'string' ? input : JSON.stringify(input ?? ''));
       scanText(st, typeof input === 'string' ? input : JSON.stringify(input ?? ''), RE_PATH);
       break;
     }
@@ -525,6 +528,19 @@ function handleHermesMessage(st, msg) {
       const text = out == null ? trunc(JSON.stringify(msg), 4096) : trunc(blockText(out), 4096);
       const isError = !!(msg.is_error ?? msg.isError ?? msg.error) || (typeof msg.exit_code === 'number' && msg.exit_code !== 0);
       emit(st, 'tool_result', { text, isError });
+      // loop breaker: Hermes' own guard resets whenever another call succeeds in between, so an
+      // A,B,A,B replay of a command that can never succeed runs to max_turns. Stop on the 3rd identical failure.
+      if (isError && st.lastToolKey && st.proc && !st.stopping) {
+        st.failCounts ??= new Map();
+        const n = (st.failCounts.get(st.lastToolKey) || 0) + 1;
+        st.failCounts.set(st.lastToolKey, n);
+        if (n >= LOOP_FAIL_LIMIT) {
+          st.loopNote = `loop: the same failing command ran ${n} times`;
+          st.stopping = true;
+          emit(st, 'stderr', { text: `${st.loopNote} — stopping the run: ${trunc(st.lastToolKey, 300)}` });
+          killTree(st.proc);
+        }
+      }
       break;
     }
     case 'result': {
@@ -1121,7 +1137,7 @@ const marketMode = m => isRegular(m) ? 'full' : isExtended(m) ? 'extended' : 'cr
 const MODE_NOTE = {
   full: 'US regular session is open.',
   extended: 'US extended session (pre-market/after-hours): stocks/ETFs may trade as SWING (pre-market also allows day) at extended-hours prices with 0.25% slippage; options are closed; crypto open. Liquidity is thin — prefer SPY/QQQ/large caps and smaller size.',
-  'crypto-only': 'US market is closed (overnight/weekend/holiday): crypto only this cycle (stocks/options will be rejected by the broker).',
+  'crypto-only': 'US market is closed (overnight/weekend/holiday): crypto only this cycle (stocks/options will be rejected by the broker). Do NOT rank, quote, chart, simulate or plan stocks/ETFs/options now — not even for the next session; the scheduled market-open cycle handles them.',
   review: 'Daily review: no new trades; review today\'s trades, write lessons, promote recurring ones, report what you learned.',
 };
 

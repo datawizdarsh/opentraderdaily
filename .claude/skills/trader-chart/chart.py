@@ -909,13 +909,21 @@ def symbol(text):
     return text.upper()
 
 
+def symbol_list(text):
+    """One symbol or a comma list (agents often pass A,B,C to snapshot)."""
+    syms = [symbol(x.strip()) for x in (text or "").split(",") if x.strip()]
+    if not syms:
+        raise argparse.ArgumentTypeError("bad symbol %r" % text)
+    return syms
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="chart.py", description="trader-chart: bars, indicators, levels, annotations")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    def add(name, help_):
+    def add(name, help_, sym_type=symbol):
         sp = sub.add_parser(name, help=help_)
-        sp.add_argument("symbol", type=symbol)
+        sp.add_argument("symbol", type=sym_type)
         sp.add_argument("--json", action="store_true")
         return sp
 
@@ -931,7 +939,7 @@ def build_parser():
     sp = add("levels", "support/resistance")
     sp.add_argument("--interval", choices=INTERVALS, default="1d")
     sp.add_argument("--range", choices=RANGES, default="6mo")
-    add("snapshot", "compact analysis text for agents")
+    add("snapshot", "compact analysis text for agents (one symbol or A,B,C)", symbol_list)
     sp = add("annotate", "add a level, marker or note")
     sp.add_argument("--kind", required=True)
     sp.add_argument("--price", required=True)
@@ -1003,7 +1011,18 @@ def run(a):
     if a.cmd == "levels":
         return compute_levels(a.symbol, a.interval, a.range)
     if a.cmd == "snapshot":
-        return snapshot(a.symbol)
+        if len(a.symbol) == 1:
+            return snapshot(a.symbol[0])
+        snaps, errors = [], []
+        for sym in a.symbol:
+            try:
+                snaps.append(snapshot(sym))
+            except ChartError as e:
+                errors.append("%s: %s" % (sym, e))
+        if not snaps:
+            raise ChartError("; ".join(errors))
+        return {"snapshots": snaps, "errors": errors,
+                "text": "\n\n".join([x["text"] for x in snaps] + ["error: " + e for e in errors])}
     return {"annotate": cmd_annotate, "annotations": cmd_annotations, "clear": cmd_clear,
             "save-analysis": cmd_save_analysis, "analysis": cmd_analysis}[a.cmd](a)
 

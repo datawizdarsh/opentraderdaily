@@ -260,6 +260,16 @@ class Snapshot(Base):
         self.assertLessEqual(len(p.stdout.strip()), chart.SNAPSHOT_MAX)
         self.assertTrue(p.stdout.startswith("NVDA "))
 
+    def test_snapshot_comma_list(self):
+        # agents pass A,B,C; one symbol keeps the single-snapshot shape
+        s = self.cli("snapshot", "NVDA,nvda")
+        self.assertEqual([x["symbol"] for x in s["snapshots"]], ["NVDA", "NVDA"])
+        self.assertEqual(s["errors"], [])
+        self.assertEqual(s["text"].count("NVDA "), 2)
+        self.assertIn("trend", self.cli("snapshot", "NVDA"))
+        with self.assertRaises(SystemExit):
+            chart.build_parser().parse_args(["snapshot", "NVDA,$$"])
+
 
 class BiasInference(unittest.TestCase):
     """An agent that splits save-analysis over lines loses --bias; infer it from the text."""
