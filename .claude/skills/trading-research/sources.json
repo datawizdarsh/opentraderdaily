@@ -1,0 +1,92 @@
+{
+  "_about": "Verified sources for TradingBot study sessions. research.py fetches ONLY from these domains (and their subdomains): regulators, exchanges/clearing houses, central banks, international financial institutions, and academic preprint/working-paper archives. Edit by hand; agents must not change this file.",
+  "domains": [
+    "arxiv.org",
+    "nber.org",
+    "ssrn.com",
+    "federalreserve.gov",
+    "newyorkfed.org",
+    "stlouisfed.org",
+    "chicagofed.org",
+    "frbsf.org",
+    "kansascityfed.org",
+    "bis.org",
+    "imf.org",
+    "ecb.europa.eu",
+    "bankofengland.co.uk",
+    "bankofcanada.ca",
+    "sec.gov",
+    "investor.gov",
+    "finra.org",
+    "cftc.gov",
+    "esma.europa.eu",
+    "iosco.org",
+    "osc.ca",
+    "ciro.ca",
+    "cboe.com",
+    "cmegroup.com",
+    "theocc.com",
+    "optionseducation.org",
+    "nyse.com"
+  ],
+  "feeds": [
+    { "name": "fed-feds", "title": "Federal Reserve — FEDS working papers", "url": "https://www.federalreserve.gov/feeds/feds.xml", "desks": ["stocks", "etfs", "options", "0dte", "crypto"] },
+    { "name": "nyfed-liberty", "title": "NY Fed — Liberty Street Economics", "url": "https://libertystreeteconomics.newyorkfed.org/feed/", "desks": ["stocks", "etfs", "crypto", "options"] },
+    { "name": "bis-wp", "title": "BIS — working papers", "url": "https://www.bis.org/doclist/wppubls.rss", "desks": ["crypto", "stocks", "etfs", "options"] },
+    { "name": "ecb-wp", "title": "ECB — working papers", "url": "https://www.ecb.europa.eu/rss/wppub.html", "desks": ["stocks", "etfs", "crypto"] },
+    { "name": "boc-swp", "title": "Bank of Canada — staff working papers", "url": "https://www.bankofcanada.ca/content_type/staff-working-papers/feed/", "desks": ["stocks", "etfs", "crypto"] },
+    { "name": "cftc", "title": "CFTC — press releases", "url": "https://www.cftc.gov/RSS/RSSGP/rssgp.xml", "desks": ["crypto", "options", "0dte"] },
+    { "name": "sec-press", "title": "SEC — press releases", "url": "https://www.sec.gov/news/pressreleases.rss", "desks": ["stocks", "etfs", "crypto", "options"] }
+  ],
+  "arxiv_categories": ["q-fin.TR", "q-fin.PM", "q-fin.ST", "q-fin.RM", "q-fin.PR", "q-fin.CP", "q-fin.MF", "q-fin.GN"],
+  "curriculum": {
+    "crypto": [
+      "perpetual futures funding rate and basis",
+      "bitcoin volatility regimes and weekend effects",
+      "cryptocurrency time series momentum",
+      "crypto liquidation cascades and leverage",
+      "stablecoin flows and crypto market liquidity",
+      "bitcoin correlation with equities",
+      "cryptocurrency market microstructure bid ask spread",
+      "cryptocurrency mean reversion intraday"
+    ],
+    "stocks": [
+      "opening range breakout intraday",
+      "intraday momentum first half hour last half hour",
+      "short term reversal stocks",
+      "post earnings announcement drift",
+      "order flow imbalance price impact",
+      "momentum crashes risk management",
+      "overnight returns versus intraday returns",
+      "volatility targeting position sizing"
+    ],
+    "options": [
+      "variance risk premium implied realized volatility",
+      "implied volatility earnings announcements",
+      "volatility skew term structure predictability",
+      "delta hedging errors options",
+      "option bid ask spreads liquidity",
+      "covered call protective put returns",
+      "option returns expected losses retail traders",
+      "implied volatility surface forecasting"
+    ],
+    "etfs": [
+      "ETF flows price impact",
+      "leveraged ETF rebalancing decay",
+      "sector rotation momentum ETF",
+      "ETF premium discount arbitrage creation redemption",
+      "end of day rebalancing flows market close",
+      "VIX futures ETP roll yield",
+      "index inclusion effect"
+    ],
+    "0dte": [
+      "zero days to expiration options",
+      "dealer gamma exposure intraday volatility",
+      "short dated options market makers hedging",
+      "intraday option theta decay expiration day",
+      "options expiration pinning",
+      "SPX short dated options retail trading",
+      "intraday volatility jumps index options"
+    ]
+  }
+}

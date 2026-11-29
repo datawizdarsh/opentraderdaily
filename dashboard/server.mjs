@@ -25,14 +25,17 @@ const TRADINGBOT_MD = path.join(DASH, 'tradingbot.md');
 const PAPER_PY = path.join(SKILLS_DIR, 'trader-paper', 'paper.py');
 const PAPER_DIR = process.env.TRADER_PAPER_DIR ? path.resolve(process.env.TRADER_PAPER_DIR) : path.join(TRADER_DIR, 'paper');
 const MEMORY_PY = path.join(SKILLS_DIR, 'trading-memory', 'memory.py');
+const STUDY_MD = path.join(DASH, 'study.md');
+const RESEARCH_PY = path.join(SKILLS_DIR, 'trading-research', 'research.py');
 const MEMORY_DIR = process.env.TRADER_MEMORY_DIR ? path.resolve(process.env.TRADER_MEMORY_DIR) : path.join(TRADER_DIR, 'memory');
 const IS_WIN = process.platform === 'win32';
 const MAX_BODY = 64 * 1024;
 const FINAL = new Set(['done', 'error', 'stopped']);
+const NEVER_TRADES = new Set(['tradingbot-study', 'tradingbot-analysis']); // paper.py runs read-only for these
 const LOOP_FAIL_LIMIT = 3; // identical failing tool calls before a Hermes run is stopped
 
 // ---------- config ----------
-const DEFAULT_TRADINGBOT = { enabled: false, model: 'tradingbot', provider: 'ollama', cycleMinutes: 15, cryptoCycleMinutes: 60, extendedCycleMinutes: 30, monitorSeconds: 60, escalationDailyLimit: 5, hermesBin: null, devToolsets: 'terminal,file,skills,web', cycleTimeoutMinutes: 12, devTimeoutMinutes: 45 };
+const DEFAULT_TRADINGBOT = { enabled: false, model: 'tradingbot', provider: 'ollama', cycleMinutes: 15, cryptoCycleMinutes: 60, extendedCycleMinutes: 30, monitorSeconds: 60, escalationDailyLimit: 5, hermesBin: null, devToolsets: 'terminal,file,skills,web', cycleTimeoutMinutes: 12, devTimeoutMinutes: 45, studyEnabled: true, studyMinutes: 60, studyIdleGapMinutes: 25 };
 const DEFAULT_CONFIG = { port: 4747, maxConcurrent: 4, model: null, lean: true, mcpAllow: ['mcp__playwright'], disallow: ['mcp__alpaca'], tradingbot: DEFAULT_TRADINGBOT };
 function writeConfig(cfg) {
   try { fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2) + '\n'); } catch (e) { console.error('write config', e.message); }
@@ -162,6 +165,12 @@ function runPaper(args, timeoutMs = 60000) {
 function runMemory(args, timeoutMs = 30000) {
   if (!fs.existsSync(MEMORY_PY)) return Promise.resolve({ code: null, json: null, stdout: '', stderr: '', error: 'memory.py not installed (.claude/skills/trading-memory/memory.py)' });
   return runPy(MEMORY_PY, args, timeoutMs);
+}
+
+/** Runs trading-research/research.py with args (+ --json). */
+function runResearch(args, timeoutMs = 30000) {
+  if (!fs.existsSync(RESEARCH_PY)) return Promise.resolve({ code: null, json: null, stdout: '', stderr: '', error: 'research.py not installed (.claude/skills/trading-research/research.py)' });
+  return runPy(RESEARCH_PY, args, timeoutMs);
 }
 
 // ---------- skills / routines ----------
@@ -372,7 +381,7 @@ function hermesArgs(st, job) {
   const tb = config.tradingbot || DEFAULT_TRADINGBOT;
   const args = ['chat'];
   if (job.resume) args.push('--resume', job.resume);
-  const toolsets = st.run.kind === 'hermes-dev' ? (tb.devToolsets || DEFAULT_TRADINGBOT.devToolsets) : (tb.toolsets || 'terminal,skills,web');
+  const toolsets = st.run.kind === 'hermes-dev' ? (tb.devToolsets || DEFAULT_TRADINGBOT.devToolsets) : st.run.kind === 'tradingbot-study' ? 'terminal,skills' : (tb.toolsets || 'terminal,skills,web');
   args.push('-q', job.prompt, '--quiet', '--format', 'stream-json', '-t', String(toolsets), '--provider', String(st.run.provider || tb.provider), '-m', String(st.run.model || tb.model));
   return args;
 }
@@ -409,7 +418,8 @@ function startProcess(st, job) {
   try {
     // dev-mode Hermes works in its own git worktree (branch hermes/dev); everything else in the project root
     const cwd = st.run.kind === 'hermes-dev' ? DEV_WT : ROOT;
-    proc = spawn(cmd, args, { cwd, env: childEnv, shell, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const env = NEVER_TRADES.has(st.run.kind) ? { ...childEnv, TRADER_PAPER_READONLY: '1' } : childEnv;
+    proc = spawn(cmd, args, { cwd, env, shell, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   } catch (e) {
     emit(st, 'stderr', { text: 'spawn failed: ' + e.message });
     setStatus(st, 'error', { endedAt: nowIso() });
@@ -747,6 +757,7 @@ function busyMessage() {
   const cur = hermesRunning();
   if (cur && cur.run.kind === 'hermes-dev') return 'a TradingBot dev run is active — wait for it to finish';
   if (cur && cur.run.kind === 'tradingbot-analysis') return `a TradingBot analysis run (${cur.run.symbol}) is active — wait for it to finish`;
+  if (cur && cur.run.kind === 'tradingbot-study') return 'a TradingBot study session is active — it ends within 12 minutes';
   return 'a TradingBot cycle is already running';
 }
 
@@ -1228,7 +1239,68 @@ function tradingbotSnapshot() {
     monitorSeconds: tb.monitorSeconds, running: !!cur || tbStarting, runId: cur ? cur.run.id : null, runKind: cur ? cur.run.kind : null, scheduledAt: scheduledList(),
     lastCycle: last ? last.createdAt : tbState.lastCycle, lastCycleRunId: last ? last.id : null, lastCycleStatus: last ? last.status : null,
     nextCycle: tb.enabled ? tbState.nextCycle : null, mode: tbState.mode, note: tbState.note,
-    escalationsToday: escalationsToday(), escalationDailyLimit: Number(tb.escalationDailyLimit) };
+    escalationsToday: escalationsToday(), escalationDailyLimit: Number(tb.escalationDailyLimit), study: studySnapshot() };
+}
+// ---- study sessions: hourly research while the desk is idle (never trades) ----
+function lastStudyRun() {
+  let best = null;
+  for (const { run } of runs.values()) if (run.kind === 'tradingbot-study' && (!best || run.createdAt > best.createdAt)) best = run;
+  return best;
+}
+function studyEveryMs() {
+  const tb = config.tradingbot || DEFAULT_TRADINGBOT;
+  return Math.min(1440, Math.max(30, Number(tb.studyMinutes ?? DEFAULT_TRADINGBOT.studyMinutes) || 60)) * 60_000;
+}
+function studySnapshot() {
+  const tb = config.tradingbot || DEFAULT_TRADINGBOT;
+  const last = lastStudyRun();
+  const enabled = tb.studyEnabled ?? DEFAULT_TRADINGBOT.studyEnabled;
+  return { enabled: !!enabled, minutes: studyEveryMs() / 60_000, last: last ? last.createdAt : null, lastRunId: last ? last.id : null,
+    lastStatus: last ? last.status : null, next: enabled ? new Date(Math.max(Date.now(), last ? Date.parse(last.createdAt) + studyEveryMs() : Date.now())).toISOString() : null,
+    note: tbState.studyNote || null };
+}
+/** Starts a study session when it is due and nothing trading-related needs Hermes soon. */
+async function maybeStudy(msUntilTrading) {
+  const tb = config.tradingbot || DEFAULT_TRADINGBOT;
+  if (!(tb.studyEnabled ?? DEFAULT_TRADINGBOT.studyEnabled) || hermesRunning() || tbStarting) return false;
+  const last = lastStudyRun();
+  if (last && Date.now() < Date.parse(last.createdAt) + studyEveryMs()) return false;
+  const gap = Math.max(15, Number(tb.studyIdleGapMinutes ?? DEFAULT_TRADINGBOT.studyIdleGapMinutes) || 25) * 60_000;
+  if (msUntilTrading < gap) return false;
+  if (scheduledList().some(x => { const t = Date.parse(x); return t > Date.now() && t - Date.now() < gap; })) return false;
+  if (!resolveHermes() || !fs.existsSync(RESEARCH_PY) || !fs.existsSync(STUDY_MD)) return false;
+  try { await createStudyRun({ source: 'scheduler' }); tbState.studyNote = null; }
+  catch (e) { tbState.studyNote = 'study skipped: ' + e.message; }
+  return true;
+}
+async function createStudyRun({ source = 'user' } = {}) {
+  if (tbStarting || hermesRunning()) throw new HttpError(409, busyMessage());
+  if (!resolveHermes()) throw new HttpError(503, 'Hermes is not installed (expected %LOCALAPPDATA%\\hermes\\bin\\hermes.exe, or set tradingbot.hermesBin in dashboard/config.json)');
+  if (!fs.existsSync(RESEARCH_PY)) throw new HttpError(503, 'trading-research skill missing (.claude/skills/trading-research/research.py)');
+  let persona;
+  try { persona = fs.readFileSync(STUDY_MD, 'utf8'); } catch { throw new HttpError(503, 'dashboard/study.md is missing'); }
+  tbStarting = true;
+  try {
+    const d = await runResearch(['digest', '--per-desk', '2']);
+    const research = d.json && d.json.desks
+      ? { total_notes: d.json.total_notes, desks: Object.fromEntries(Object.entries(d.json.desks).map(([k, v]) => [k, { notes: v.notes, latest: (v.latest || []).map(n => ({ id: n.id, topic: n.topic, text: snippet(n.text, 160) })) }])) }
+      : { error: d.error || 'research digest unavailable' };
+    const ctx = { now: nowIso(), now_vancouver: new Date().toLocaleString('en-CA', { timeZone: 'America/Vancouver', hour12: false }) + ' PT', research };
+    const text = persona + '\n\nSession context:\n' + JSON.stringify(ctx, null, 2);
+    const tb2 = config.tradingbot || DEFAULT_TRADINGBOT;
+    const run = { id: newId(), kind: 'tradingbot-study', skill: null, routine: null, variation: null, title: 'TradingBot study session', prompt: text,
+      engine: 'hermes', source: source === 'scheduler' ? 'scheduler' : 'user', model: String(tb2.model), provider: String(tb2.provider),
+      status: 'queued', sessionId: null, createdAt: nowIso(), endedAt: null, costUsd: 0, durationMs: null, tokens: null, activeSkills: [], result: null };
+    const st = registerRun(run);
+    enqueue(st, text, null);
+    return run;
+  } finally { tbStarting = false; }
+}
+async function researchSnapshot() {
+  if (!fs.existsSync(RESEARCH_PY)) return { installed: false, digest: null, notes: [], study: studySnapshot() };
+  const [digest, notes] = await Promise.all([runResearch(['digest', '--per-desk', '0']), runResearch(['notes', '--limit', '300'])]);
+  return { installed: true, digest: digest.json ?? null, notes: notes.json?.notes ?? [], study: studySnapshot(),
+    ...(digest.json && notes.json ? {} : { error: digest.error || notes.error || 'research.py failed' }) };
 }
 let lastTbBroadcast = '';
 function tradingbotChanged(force = true) {
@@ -1290,7 +1362,7 @@ async function schedulerTick() {
       catch (e) { tbState.note = `scheduled cycle (${fmtPT(due[0])}) skipped: ${e.message}`; }
       return;
     }
-    if (!tb.enabled) { tbState.nextCycle = null; return; }
+    if (!tb.enabled) { tbState.nextCycle = null; await maybeStudy(Infinity); return; }
     const market = await getMarket();
     tbState.mode = marketMode(market);
     const minutes = { full: tb.cycleMinutes, extended: tb.extendedCycleMinutes ?? 30, 'crypto-only': tb.cryptoCycleMinutes }[tbState.mode];
@@ -1302,7 +1374,7 @@ async function schedulerTick() {
     // the no-overlap lock covers trading cycles and dev runs alike (both are Hermes)
     if (hermesRunning() || tbStarting) { tbState.note = null; return; }
     const review = await reviewDue(market);
-    if (!review && Date.now() < next) { tbState.note = null; return; }
+    if (!review && Date.now() < next) { tbState.note = null; await maybeStudy(next - Date.now()); return; }
     if (!paperAccountExists()) { tbState.note = 'no paper account — initialise one on the Paper Desk'; return; }
     if (!resolveHermes()) { tbState.note = 'Hermes not installed'; return; }
     if (!fs.existsSync(TRADINGBOT_MD)) { tbState.note = 'dashboard/tradingbot.md missing'; return; }
@@ -1330,6 +1402,10 @@ async function updateTradingbot(body) {
     if (typeof body.enabled !== 'boolean') throw bad('enabled must be a boolean');
     patch.enabled = body.enabled;
   }
+  if (body.studyEnabled !== undefined) {
+    if (typeof body.studyEnabled !== 'boolean') throw bad('studyEnabled must be a boolean');
+    patch.studyEnabled = body.studyEnabled;
+  }
   if (body.model !== undefined) {
     if (typeof body.model !== 'string') throw bad('model must be a string');
     const model = body.model.trim();
@@ -1342,7 +1418,7 @@ async function updateTradingbot(body) {
     if (typeof body.cycleMinutes === 'boolean' || !Number.isInteger(n) || n < 5 || n > 240) throw bad('cycleMinutes must be an integer between 5 and 240');
     patch.cycleMinutes = n;
   }
-  if (!Object.keys(patch).length) throw bad('nothing to update (enabled, model, cycleMinutes)');
+  if (!Object.keys(patch).length) throw bad('nothing to update (enabled, studyEnabled, model, cycleMinutes)');
   config.tradingbot = { ...DEFAULT_TRADINGBOT, ...(config.tradingbot || {}), ...patch };
   writeConfig(config);
   tradingbotChanged();
@@ -1784,6 +1860,8 @@ async function handle(req, res) {
   if (m === 'POST' && p === '/api/tradingbot/schedule') return sendJson(res, 200, scheduleCycle(await readBody(req)));
   if (m === 'GET' && p === '/api/usage') return sendJson(res, 200, computeUsage());
   if (m === 'GET' && p === '/api/memory') return sendJson(res, 200, await memorySnapshot());
+  if (m === 'GET' && p === '/api/research') return sendJson(res, 200, await researchSnapshot());
+  if (m === 'POST' && p === '/api/research/study') return sendJson(res, 200, await createStudyRun({ source: 'user' }));
   if (m === 'GET' && p === '/api/mission') return sendJson(res, 200, missionSnapshot());
   if (m === 'POST' && p === '/api/mission') return sendJson(res, 200, updateMission(await readBody(req)));
   if (m === 'GET' && p === '/api/dev') return sendJson(res, 200, await devInfo());

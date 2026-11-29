@@ -93,6 +93,21 @@ class PaperTest(unittest.TestCase):
     def trades(self):
         return self.ok("trades", "--limit", "0")["trades"]
 
+    # -- read-only sessions (study / analysis runs)
+    def test_readonly_blocks_trading_commands(self):
+        self.buy()
+        os.environ["TRADER_PAPER_READONLY"] = "1"
+        try:
+            self.rejected("buy", "QQQ", "--dollars", "50", "--stop", "90", "--strategy", "swing",
+                          "--reason", "x", contains="read-only")
+            self.rejected("sell", "SPY", "--reason", "x", contains="read-only")
+            self.rejected("monitor", contains="read-only")
+            self.ok("status")
+            self.ok("quote", "SPY,QQQ")
+        finally:
+            os.environ.pop("TRADER_PAPER_READONLY", None)
+        self.assertEqual(len(self.status()["positions"]), 1)
+
     # -- init
     def test_init(self):
         st = self.status()

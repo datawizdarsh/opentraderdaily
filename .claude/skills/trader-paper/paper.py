@@ -1553,6 +1553,7 @@ def build_parser():
 COMMANDS = {"init": cmd_init, "market": cmd_market, "quote": cmd_quote, "buy": cmd_buy, "sell": cmd_sell,
             "modify": cmd_modify, "monitor": cmd_monitor, "status": cmd_status, "trades": cmd_trades,
             "rules": cmd_rules, "short": cmd_short, "cover": cmd_cover}
+READONLY_BLOCKED = {"init", "buy", "sell", "modify", "monitor", "short", "cover"}
 
 
 def main(argv=None):
@@ -1566,6 +1567,9 @@ def main(argv=None):
             print(json.dumps({"ok": False, "rejected": True, "error": "invalid arguments (see --help)"}))
         return 2 if e.code not in (0, None) else 0
     try:
+        # the dashboard sets this for runs that must never trade (study sessions, chart analysis)
+        if os.environ.get("TRADER_PAPER_READONLY") and (a.cmd in READONLY_BLOCKED or (a.cmd == "rules" and getattr(a, "set", None))):
+            raise Rejected("read-only session: paper.py %s is not allowed here (this run never trades)" % a.cmd)
         obj, txt = COMMANDS[a.cmd](a)
         print(json.dumps(obj, default=str) if a.json else txt)
         return 0
