@@ -12,6 +12,11 @@ const P = { paper: null, bot: null, err: null, botErr: null, dirty: true, botDir
 let botView = null;
 let paperTimer = null, botTimer = null;
 
+// The account strip (shell.js) listens here so it never fetches on its own.
+const dataListeners = new Set();
+export function onPaperData(fn) { dataListeners.add(fn); try { fn(P); } catch (e) { console.warn(e); } }
+function emitData() { for (const fn of dataListeners) { try { fn(P); } catch (e) { console.warn(e); } } }
+
 export function initPaper(c) {
   ctx = c;
   botView = createStreamView($('bot-stream'), {
@@ -54,6 +59,7 @@ async function loadPaper() {
   try { P.paper = await api('/api/paper'); P.err = null; }
   catch (e) { P.err = e.message; }
   if (currentTab() === 'paper') renderPaper(); else { P.dirty = true; renderMarketOnly(); }
+  emitData();
 }
 async function loadBot() {
   try { P.bot = await api('/api/tradingbot'); P.botErr = null; }
@@ -64,6 +70,7 @@ function renderBotIfVisible() {
   $('tab-paper-dot').dataset.on = String(!!P.bot?.enabled);
   $('tab-paper-dot').title = P.bot?.enabled ? 'TradingBot is on' : '';
   if (currentTab() === 'paper') renderBot(); else P.botDirty = true;
+  emitData();
 }
 
 // ---------------------------------------------------------------- account
@@ -145,7 +152,7 @@ function renderTiles() {
       box.prepend(h('div', { class: 'banner banner-halt', dataset: { lv: 'bad' }, role: 'alert' },
         h('span', { class: 'lv-icon', 'aria-hidden': 'true', text: '✕' }),
         h('span', null, h('strong', { text: 'HALTED · Trading halted — reset the account to resume. ' }), why + at, ' ',
-          h('button', { type: 'button', class: 'btn btn-sm btn-danger', onclick: () => { $('paper-init').scrollIntoView({ block: 'center' }); $('init-confirm')?.focus(); } }, 'Go to reset'))));
+          h('button', { type: 'button', class: 'btn btn-sm btn-danger', onclick: goToReset }, 'Go to reset'))));
     }
   }
 }
@@ -360,9 +367,18 @@ function renderRules() {
 }
 
 // ---- init / reset
+// The Account section is collapsible: open it before scrolling there (halt banner, account strip alert).
+export function goToReset() {
+  const fold = $('paper-init').closest('details');
+  if (fold) fold.open = true;
+  $('paper-init').scrollIntoView({ block: 'center' });
+  $('init-confirm')?.focus();
+}
 function renderInit() {
   const box = clear($('paper-init'));
   const exists = hasAccount();
+  // no account yet: show the create form instead of hiding it in a closed section
+  if (!exists && P.paper && !P.err) { const fold = box.closest('details'); if (fold) fold.open = true; }
   $('init-h').textContent = exists ? 'Reset account' : 'Start a paper account';
   const bal = h('input', { type: 'number', id: 'init-balance', min: '50', max: '1000000', step: '50', inputmode: 'decimal', value: '500' });
   const confirm = exists ? h('input', { type: 'text', id: 'init-confirm', placeholder: 'Type RESET', autocomplete: 'off', spellcheck: 'false', 'aria-describedby': 'init-help' }) : null;
@@ -399,6 +415,23 @@ function healthRow(ok, label, title) {
 function modelName(m) { return typeof m === 'string' ? m : (m && (m.name || m.model)) || ''; }
 const whenOf = (x) => typeof x === 'string' ? x : (x && (x.at || x.t || x.endedAt || x.startedAt || x.createdAt)) || null;
 
+// Shared by the TradingBot panel and the command palette (same endpoint, same messages).
+export function botState() { return P.bot; }
+export function heldPositionSymbols() { return (P.paper?.status?.positions || []).map((x) => String(x.symbol || '').toUpperCase()); }
+export function toggleBot(next = !P.bot?.enabled) {
+  return postBot({ enabled: next }, next ? 'TradingBot switched on.' : 'TradingBot switched off.');
+}
+export async function runCycleNow() {
+  try {
+    const r = await api('/api/tradingbot/cycle', { method: 'POST' });
+    toast('TradingBot cycle started.', 'ok');
+    if (r && r.id) ctx.onRunStarted?.(r);
+  } catch (e) {
+    toast(e.status === 409 ? 'A TradingBot cycle is already running.' : `Could not start a cycle: ${e.message}`, 'error');
+  }
+  loadBot();
+}
+
 async function postBot(body, okMsg) {
   try {
     const r = await api('/api/tradingbot', { method: 'POST', body });
@@ -430,7 +463,7 @@ function renderBot() {
   sw.addEventListener('click', () => {
     const next = !b.enabled;
     sw.setAttribute('aria-checked', String(next)); sw.querySelector('.switch-text').textContent = next ? 'On' : 'Off';
-    postBot({ enabled: next }, next ? 'TradingBot switched on.' : 'TradingBot switched off.');
+    toggleBot(next);
   });
   const swDesc = b.enabled
     ? `Cycles every ${b.cycleMinutes ?? 15} min in the regular session, every ${b.cryptoCycleMinutes ?? 60} min otherwise (crypto only).`
@@ -454,17 +487,7 @@ function renderBot() {
   const escLv = escShare >= 1 ? 'bad' : escShare >= 0.6 ? 'warn' : 'ok';
 
   const runBtn = h('button', { type: 'button', class: 'btn btn-primary', id: 'bot-cycle', disabled: canRun ? null : true }, b.running ? 'Cycle running…' : 'Run cycle now');
-  runBtn.addEventListener('click', async () => {
-    runBtn.disabled = true;
-    try {
-      const r = await api('/api/tradingbot/cycle', { method: 'POST' });
-      toast('TradingBot cycle started.', 'ok');
-      if (r && r.id) ctx.onRunStarted?.(r);
-    } catch (e) {
-      toast(e.status === 409 ? 'A TradingBot cycle is already running.' : `Could not start a cycle: ${e.message}`, 'error');
-    }
-    loadBot();
-  });
+  runBtn.addEventListener('click', () => { runBtn.disabled = true; runCycleNow(); });
 
   const notices = [];
   if (!hermesOk) notices.push(h('div', { class: 'banner', dataset: { lv: 'bad' } }, h('span', { class: 'lv-icon', 'aria-hidden': 'true', text: '✕' }),

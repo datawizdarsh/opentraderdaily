@@ -53,8 +53,17 @@ function palette() {
     warn: tok('--warn', '#fbb315'), neutral: tok('--neutral', '#5b6878'), accent: tok('--accent', '#f5a524'), blue: tok('--running', '#338ced'),
     teal: tok('--recent', '#00a888'), purple: tok('--b-mcp', '#9887ef'), orange: tok('--b-skill', '#e76624'), slate: tok('--b-file', '#6b7889'),
     font: tok('--font', 'system-ui'),
+    // chart chrome (theme options for Lightweight Charts, from the same tokens as the rest of the UI)
+    crosshair: tok('--chart-crosshair', '#5d6068'), label: tok('--surface-3', '#202227'), labelText: tok('--text', '#e9e9eb'),
   };
 }
+// '#rrggbb' + alpha -> rgba() (volume and MACD histogram are washes of the up/down colours)
+function withAlpha(hex, a) {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex).trim());
+  return m ? `rgba(${parseInt(m[1], 16)},${parseInt(m[2], 16)},${parseInt(m[3], 16)},${a})` : hex;
+}
+const volColor = (up) => withAlpha(up ? C.P.up : C.P.down, 0.32);
+const histColor = (up) => withAlpha(up ? C.P.up : C.P.down, 0.5);
 const AUTHOR_COLOR = (P, a) => (a === 'tradingbot' ? P.purple : a === 'claude' ? P.accent : P.blue);
 const LEVEL_COLOR = (P, k) => ({ support: P.up, resistance: P.down, pdh: P.slate, pdl: P.slate, pdc: P.slate, '52wh': P.warn, '52wl': P.warn }[k] || P.neutral);
 
@@ -236,7 +245,11 @@ function ensureCharts() {
     grid: { vertLines: { color: P.grid }, horzLines: { color: P.grid } },
     rightPriceScale: { borderColor: P.axis, minimumWidth: 76 },
     timeScale: { borderColor: P.axis, rightOffset: 4, timeVisible: true, secondsVisible: false, tickMarkFormatter: tickFmt },
-    crosshair: { mode: 0 },
+    crosshair: {
+      mode: 0,
+      vertLine: { color: P.crosshair, width: 1, style: 3, labelBackgroundColor: P.label },
+      horzLine: { color: P.crosshair, width: 1, style: 3, labelBackgroundColor: P.label },
+    },
     localization: { locale: 'en-US', timeFormatter: fmtBarTime },
     ...extra,
   });
@@ -354,7 +367,7 @@ function setChartData(d) {
   C.candle.applyOptions({ priceFormat: pf });
   for (const s of Object.values(C.ov)) s.applyOptions({ priceFormat: pf });
   C.candle.setData(bars.map((b) => ({ time: b.t, open: b.o, high: b.h, low: b.l, close: b.c })));
-  C.volume.setData(bars.map((b) => ({ time: b.t, value: b.v || 0, color: b.c >= b.o ? 'rgba(10,172,35,0.35)' : 'rgba(220,60,61,0.35)' })));
+  C.volume.setData(bars.map((b) => ({ time: b.t, value: b.v || 0, color: volColor(b.c >= b.o) })));
   const S = d?.series || {};
   for (const k of ['sma20', 'sma50', 'ema9', 'ema21', 'vwap']) C.ov[k].setData(aligned(points(S[k])));
   const bb = S.bb20 && typeof S.bb20 === 'object' ? S.bb20 : {};
@@ -363,7 +376,7 @@ function setChartData(d) {
   const m = S.macd && typeof S.macd === 'object' ? S.macd : {};
   C.macdLine.setData(aligned(points(m.macd))); C.macdSig.setData(aligned(points(m.signal)));
   const hist = points(m.hist ?? m.histogram);
-  C.macdHist.setData(A.times.map((t) => (hist.has(t) ? { time: t, value: hist.get(t), color: hist.get(t) >= 0 ? 'rgba(10,172,35,0.55)' : 'rgba(220,60,61,0.55)' } : { time: t })));
+  C.macdHist.setData(A.times.map((t) => (hist.has(t) ? { time: t, value: hist.get(t), color: histColor(hist.get(t) >= 0) } : { time: t })));
   C.main.applyOptions({ timeScale: { timeVisible: INTRADAY.has(A.interval) } });
   C.macd.applyOptions({ timeScale: { timeVisible: INTRADAY.has(A.interval) } });
   applyVisibility();
@@ -556,7 +569,7 @@ function applyBar(b) {
       if (cv && cv.time === t) vol = Math.max(cv.value || 0, vol);
     }
     C.candle.update(bar);
-    C.volume.update({ time: t, value: vol, color: bar.close >= bar.open ? 'rgba(10,172,35,0.35)' : 'rgba(220,60,61,0.35)' });
+    C.volume.update({ time: t, value: vol, color: volColor(bar.close >= bar.open) });
     if (lastT == null || t > lastT) {
       A.times.push(t);
       // keep the indicator charts index-aligned with a whitespace point
@@ -797,4 +810,26 @@ function unmountTv() {
   clear($('an-tv-box'));
   $('an-tv').hidden = true;
   $('an-charts').hidden = false; $('an-legend').hidden = false;
+}
+
+// ---------------------------------------------------------------- command palette entry points (same code paths as the page)
+export function analysisSymbol() { return A.symbol; }
+export function heldSymbols() { return (A.paper?.status?.positions || []).map((p) => String(p.symbol || '').toUpperCase()).filter((s) => SYMBOL_RE.test(s)); }
+export const QUICK_SYMBOLS = QUICK;
+export const isSymbol = (s) => SYMBOL_RE.test(String(s || ''));
+// open a symbol in Stock analysis; goTo switches the page (which starts the charts) first
+export function openSymbol(sym, goTo) {
+  const s = String(sym || '').trim().toUpperCase();
+  if (!SYMBOL_RE.test(s)) { toast('Symbol: letters, digits and . ^ = - only (max 20).', 'error'); return false; }
+  if (!A.started) { A.symbol = s; savePrefs(); goTo('analysis'); renderChips(); $('an-symbol').value = s; return true; }
+  goTo('analysis');
+  setSymbol(s);
+  return true;
+}
+// "Ask TradingBot to analyze SYMBOL": the same request as the Ask button
+export function askAnalyze(sym, goTo) {
+  if (!openSymbol(sym, goTo)) return;
+  if (A.bot?.running) { toast(`TradingBot is busy (${A.bot.runKind || 'a run'}) — one Hermes run at a time.`, 'error'); return; }
+  if (A.bot && A.bot.hermes && A.bot.hermes.installed === false) { toast('Hermes is not installed.', 'error'); return; }
+  ask();
 }

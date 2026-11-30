@@ -5,374 +5,511 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>OpenTraderDaily</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2311161d'/%3E%3Cpath d='M6 22l6-7 5 4 9-11' fill='none' stroke='%23f5a524' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23131417'/%3E%3Cpath d='M6 22l6-7 5 4 9-11' fill='none' stroke='%23f5a524' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="theme.css">
 </head>
 <body>
-  <a class="skip" href="#console-goal">Skip to the master brain console</a>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><linearGradient id="gold-g" x1="0" x2="1"><stop offset="0" stop-color="#8f7031"/><stop offset=".6" stop-color="#cfae62"/><stop offset="1" stop-color="#e6c983"/></linearGradient></defs></svg>
+  <a class="skip" href="#main">Skip to the page content</a>
 
-  <header class="topbar" role="banner">
-    <div class="brand">
-      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7"/><path d="M6 22l6-7 5 4 9-11"/></svg>
-      <div>
-        <h1>OpenTraderDaily</h1>
-        <p class="brand-sub">Agent desk · Claude is the master brain</p>
+  <div class="app">
+    <!-- Page rail (tabs.js): links keep the #desk #paper #analysis #usage #dev hashes -->
+    <nav class="rail" aria-label="Pages">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7"/><path d="M6 22l6-7 5 4 9-11"/></svg>
+        <span class="brand-name">OpenTraderDaily</span>
       </div>
-    </div>
-    <div class="topbar-stats">
-      <div class="stat" id="clock-block">
-        <span class="stat-label">Vancouver</span>
-        <span class="stat-value mono" id="ny-clock">--:--:--</span>
+      <button type="button" class="palette-btn" id="palette-open" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" title="Search pages, symbols and actions (Ctrl K)">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <span class="rail-label">Search or run</span>
+        <kbd class="rail-label" id="palette-kbd">Ctrl K</kbd>
+      </button>
+      <ul class="rail-list" id="tabs">
+        <li><a class="rail-link" id="tab-paper" href="#paper" title="Paper desk">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 5-6"/></svg>
+          <span class="rail-label">Paper desk</span>
+          <span class="tab-dot" id="tab-paper-dot" aria-hidden="true"></span>
+        </a></li>
+        <li><a class="rail-link" id="tab-analysis" href="#analysis" title="Stock analysis">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M9 16v5M15 3v6M15 15v6"/><rect x="7" y="8" width="4" height="8" rx="1"/><rect x="13" y="9" width="4" height="6" rx="1"/></svg>
+          <span class="rail-label">Stock analysis</span>
+        </a></li>
+        <li><a class="rail-link" id="tab-research" href="#research" title="Research">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H11v15H5.5A1.5 1.5 0 0 0 4 20.5z"/><path d="M20 5.5A1.5 1.5 0 0 0 18.5 4H13v15h5.5a1.5 1.5 0 0 1 1.5 1.5z"/></svg>
+          <span class="rail-label">Research</span>
+        </a></li>
+        <li><a class="rail-link" id="tab-desk" href="#desk" title="Agents">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v5m0 0-5.6 5.6M12 12l5.6 5.6"/></svg>
+          <span class="rail-label">Agents</span>
+        </a></li>
+        <li><a class="rail-link" id="tab-usage" href="#usage" title="Usage">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-8M11 20V5M17 20v-5M3 20h18"/></svg>
+          <span class="rail-label">Usage</span>
+        </a></li>
+        <li><a class="rail-link" id="tab-dev" href="#dev" title="Dev">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/></svg>
+          <span class="rail-label">Dev</span>
+        </a></li>
+      </ul>
+      <div class="rail-foot">
+        <span class="health" id="health" title="Server and Claude CLI"><span class="dot" aria-hidden="true"></span><span class="rail-label" id="health-label">checking…</span></span>
       </div>
-      <div class="stat">
-        <span class="stat-label">Market</span>
-        <span class="session" id="session"><span class="dot" aria-hidden="true"></span><span id="session-label">…</span></span>
-        <span class="stat-hint" id="session-hint"></span>
-      </div>
-      <div class="stat">
-        <span class="stat-label">Server</span>
-        <span class="health" id="health"><span class="dot" aria-hidden="true"></span><span id="health-label">checking…</span></span>
-      </div>
-      <div class="stat">
-        <span class="stat-label">Runs</span>
-        <span class="stat-value mono"><span id="count-running">0</span> running · <span id="count-queued">0</span> queued</span>
-      </div>
-    </div>
-  </header>
+    </nav>
 
-  <main id="main">
-    <div class="tabs" id="tabs" role="tablist" aria-label="Dashboard sections">
-      <button type="button" role="tab" id="tab-desk" aria-controls="panel-desk" aria-selected="true">Desk</button>
-      <button type="button" role="tab" id="tab-paper" aria-controls="panel-paper" aria-selected="false" tabindex="-1">Paper Desk <span class="tab-dot" id="tab-paper-dot" aria-hidden="true"></span></button>
-      <button type="button" role="tab" id="tab-analysis" aria-controls="panel-analysis" aria-selected="false" tabindex="-1">Stock Analysis</button>
-      <button type="button" role="tab" id="tab-usage" aria-controls="panel-usage" aria-selected="false" tabindex="-1">Usage</button>
-      <button type="button" role="tab" id="tab-dev" aria-controls="panel-dev" aria-selected="false" tabindex="-1">Dev</button>
-    </div>
-
-    <div class="tabpanel" id="panel-desk" role="tabpanel" aria-labelledby="tab-desk">
-    <!-- 1. Agent map -->
-    <section class="panel" id="agents-panel" aria-labelledby="agents-h">
-      <div class="panel-head">
-        <h2 id="agents-h">Agent map</h2>
-        <p class="panel-sub">Eleven skills. Click a node for its tools and a custom prompt.</p>
-        <div class="legend-inline" aria-hidden="true">
-          <span><i class="st st-idle"></i>idle</span>
-          <span><i class="st st-running"></i>running</span>
-          <span><i class="st st-recent"></i>just ran</span>
+    <div class="frame">
+      <!-- Account strip (shell.js). Turns into the alert on account halt or the daily loss limit. -->
+      <header class="acct" id="strip" role="banner" aria-label="Account">
+        <div class="strip-alert" id="strip-alert" role="alert" hidden></div>
+        <div class="strip-row">
+          <a class="strip-item" href="#paper" id="strip-equity">
+            <span class="strip-label">Equity</span>
+            <span class="strip-value" id="strip-equity-v">—</span>
+          </a>
+          <a class="strip-item" href="#paper" id="strip-day">
+            <span class="strip-label">Day P&amp;L</span>
+            <span class="strip-value" id="strip-day-v">—</span>
+          </a>
+          <a class="strip-item" href="#paper" id="strip-pos">
+            <span class="strip-label">Positions</span>
+            <span class="strip-value" id="strip-pos-v">—</span>
+          </a>
+          <a class="strip-item" href="#paper" id="strip-bot">
+            <span class="strip-label">TradingBot</span>
+            <span class="strip-value" id="strip-bot-v">—</span>
+          </a>
+          <a class="strip-item strip-market" href="#analysis" id="clock-block">
+            <span class="strip-label">Market · <span class="mono" id="ny-clock">--:--:--</span> PT</span>
+            <span class="strip-value"><span class="session" id="session"><span class="dot" aria-hidden="true"></span><span id="session-label">…</span></span> <span class="stat-hint" id="session-hint"></span></span>
+          </a>
         </div>
-      </div>
-      <div class="map" id="agent-map">
-        <div class="map-brain">
-          <span class="brain-badge">Claude</span>
-          <span>Master brain: plans the work, dispatches skills in parallel, merges results. Uses your Claude Code login and the desk guidelines.</span>
-        </div>
-        <div class="lanes-top">
-          <div class="lane lane-intel">
-            <span class="lane-label">Scheduled intel</span>
-            <div class="lane-nodes" id="lane-intel"></div>
-            <span class="lane-note">feeds the scanner and watchlist</span>
+      </header>
+
+      <main id="main" tabindex="-1">
+        <!-- ============================== Research (study sessions) ============================== -->
+        <div class="page" id="panel-research" aria-labelledby="research-h" hidden>
+          <div class="page-head">
+            <div class="page-title">
+              <h1 id="research-h" tabindex="-1"><span class="serif">Research</span></h1>
+              <p class="page-sub">TradingBot studies verified sources (regulators, exchanges, central banks, arXiv) every hour while the desk is idle. Notes are background knowledge for future desks — they never place trades.</p>
+            </div>
+            <button type="button" class="btn btn-sm" id="research-toggle" aria-pressed="false">Hourly study</button>
+            <button type="button" class="btn btn-primary btn-sm" id="research-study">Study now</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="research-refresh">Refresh</button>
           </div>
-          <div class="lane lane-watch">
-            <span class="lane-note lane-note-watch">rings on stop, target and flat-by</span>
-            <div class="lane-nodes" id="lane-watch"></div>
-            <span class="lane-label">Watches the open trade</span>
-          </div>
+          <section class="panel panel-flush" aria-label="Notes per desk">
+            <div class="tiles" id="research-tiles"></div>
+          </section>
+          <section class="panel" aria-labelledby="research-notes-h">
+            <div class="panel-head">
+              <h2 id="research-notes-h">Notes</h2>
+              <p class="panel-sub" id="research-status"></p>
+              <fieldset class="seg" id="research-desks"><legend class="sr-only">Desk</legend></fieldset>
+            </div>
+            <div id="research-notes"><p class="empty">Loading…</p></div>
+          </section>
         </div>
-        <div class="lane lane-chain">
-          <span class="lane-label">Trade pipeline</span>
-          <ol class="chain" id="lane-chain"></ol>
-        </div>
-      </div>
-      <div class="node-detail" id="node-detail" hidden></div>
-    </section>
 
-    <div class="split">
-      <!-- 3. Master brain console -->
-      <section class="panel" id="console-panel" aria-labelledby="console-h">
-        <div class="panel-head">
-          <h2 id="console-h">Master brain console</h2>
-          <p class="panel-sub">Give Claude a goal. It orchestrates the skills with sub-agents, web and MCP.</p>
-        </div>
-        <form class="goal" id="goal-form" autocomplete="off">
-          <label for="console-goal" class="goal-label">Give the desk a goal</label>
-          <textarea id="console-goal" rows="3" placeholder="e.g. Scan for opening-range breakouts, plan the best one, run the time machine and size it for a $5,000 account"></textarea>
-          <div class="goal-row">
-            <fieldset class="seg" aria-label="Mode">
-              <legend class="sr-only">Mode</legend>
-              <input type="radio" name="mode" id="mode-orch" value="orchestrate" checked>
-              <label for="mode-orch" title="Claude plans and dispatches sub-agents per skill">Orchestrate</label>
-              <input type="radio" name="mode" id="mode-free" value="free">
-              <label for="mode-free" title="Prompt goes to Claude as-is">Free</label>
-            </fieldset>
-            <span class="kbd-hint">Ctrl + Enter to send</span>
-            <button type="submit" class="btn btn-primary" id="goal-send">Send to Claude</button>
+        <!-- ============================== Agents (old Desk) ============================== -->
+        <div class="page" id="panel-desk" aria-labelledby="desk-page-h">
+          <div class="page-head">
+            <div class="page-title">
+              <h1 id="desk-page-h" tabindex="-1"><span class="serif">Agents</span></h1>
+              <p class="page-sub">Agent desk · Claude is the master brain</p>
+            </div>
+            <p class="page-meta mono"><span id="count-running">0</span> running · <span id="count-queued">0</span> queued</p>
           </div>
-        </form>
 
-        <div class="console-body">
-          <nav class="runs" aria-labelledby="runs-h">
-            <h3 id="runs-h" class="sub-h">Runs</h3>
-            <ul class="runs-list" id="runs-list"></ul>
-          </nav>
-          <div class="run-view" id="run-view">
-            <div class="run-head" id="run-head">
-              <div class="run-title-wrap">
-                <h3 class="run-title" id="run-title">No run selected</h3>
-                <div class="run-meta" id="run-meta"></div>
+          <section class="panel" id="agents-panel" aria-labelledby="agents-h">
+            <div class="panel-head">
+              <h2 id="agents-h">Agent map</h2>
+              <p class="panel-sub">Eleven skills. Click a node for its tools and a custom prompt.</p>
+              <div class="legend-inline" aria-hidden="true">
+                <span><i class="st st-idle"></i>idle</span>
+                <span><i class="st st-running"></i>running</span>
+                <span><i class="st st-recent"></i>just ran</span>
               </div>
-              <button type="button" class="btn btn-danger" id="run-stop" hidden>Stop</button>
             </div>
-            <div class="stream" id="stream" role="log" aria-live="polite" aria-relevant="additions" aria-label="Run output" tabindex="0">
-              <p class="empty">Start a run from a node, a routine or the goal box. Its live output streams here.</p>
+            <div class="map" id="agent-map">
+              <div class="map-brain">
+                <span class="brain-badge">Claude</span>
+                <span>Master brain: plans the work, dispatches skills in parallel, merges results. Uses your Claude Code login and the desk guidelines.</span>
+              </div>
+              <div class="lanes-top">
+                <div class="lane lane-intel">
+                  <span class="lane-label">Scheduled intel</span>
+                  <div class="lane-nodes" id="lane-intel"></div>
+                  <span class="lane-note">feeds the scanner and watchlist</span>
+                </div>
+                <div class="lane lane-watch">
+                  <span class="lane-note lane-note-watch">rings on stop, target and flat-by</span>
+                  <div class="lane-nodes" id="lane-watch"></div>
+                  <span class="lane-label">Watches the open trade</span>
+                </div>
+              </div>
+              <div class="lane lane-chain">
+                <span class="lane-label">Trade pipeline</span>
+                <ol class="chain" id="lane-chain"></ol>
+              </div>
             </div>
-            <form class="reply" id="reply-form" hidden autocomplete="off">
-              <label for="reply-input" class="sr-only">Reply to this run</label>
-              <input id="reply-input" type="text" placeholder="Reply to continue this session…">
-              <button type="submit" class="btn">Reply</button>
+            <div class="node-detail" id="node-detail" hidden></div>
+          </section>
+
+          <div class="split split-agents">
+            <section class="panel" id="console-panel" aria-labelledby="console-h">
+              <div class="panel-head">
+                <h2 id="console-h">Master brain console</h2>
+                <p class="panel-sub">Give Claude a goal. It orchestrates the skills with sub-agents, web and MCP.</p>
+              </div>
+              <form class="goal" id="goal-form" autocomplete="off">
+                <label for="console-goal" class="goal-label">Give the desk a goal</label>
+                <textarea id="console-goal" rows="3" placeholder="e.g. Scan for opening-range breakouts, plan the best one, run the time machine and size it for a $5,000 account"></textarea>
+                <div class="goal-row">
+                  <fieldset class="seg" aria-label="Mode">
+                    <legend class="sr-only">Mode</legend>
+                    <input type="radio" name="mode" id="mode-orch" value="orchestrate" checked>
+                    <label for="mode-orch" title="Claude plans and dispatches sub-agents per skill">Orchestrate</label>
+                    <input type="radio" name="mode" id="mode-free" value="free">
+                    <label for="mode-free" title="Prompt goes to Claude as-is">Free</label>
+                  </fieldset>
+                  <span class="kbd-hint"><kbd>Ctrl</kbd> <kbd>Enter</kbd> to send</span>
+                  <button type="submit" class="btn btn-primary" id="goal-send">Send to Claude</button>
+                </div>
+              </form>
+
+              <div class="console-body">
+                <nav class="runs" aria-labelledby="runs-h">
+                  <h3 id="runs-h" class="sub-h">Runs</h3>
+                  <ul class="runs-list" id="runs-list"></ul>
+                </nav>
+                <div class="run-view" id="run-view">
+                  <div class="run-head" id="run-head">
+                    <div class="run-title-wrap">
+                      <h3 class="run-title" id="run-title">No run selected</h3>
+                      <div class="run-meta" id="run-meta"></div>
+                    </div>
+                    <button type="button" class="btn btn-danger" id="run-stop" hidden>Stop</button>
+                  </div>
+                  <div class="stream" id="stream" role="log" aria-live="polite" aria-relevant="additions" aria-label="Run output" tabindex="0">
+                    <p class="empty">Start a run from a node, a routine or the goal box. Its live output streams here.</p>
+                  </div>
+                  <form class="reply" id="reply-form" hidden autocomplete="off">
+                    <label for="reply-input" class="sr-only">Reply to this run</label>
+                    <input id="reply-input" type="text" placeholder="Reply to continue this session…">
+                    <button type="submit" class="btn">Reply</button>
+                  </form>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel" id="routines-panel" aria-labelledby="routines-h">
+              <div class="panel-head">
+                <h2 id="routines-h">Routines</h2>
+                <p class="panel-sub">Five desk routines. Fill the blanks, pick a variation, run.</p>
+              </div>
+              <ol class="routine-list" id="routine-list"></ol>
+              <div class="routine-detail" id="routine-detail"></div>
+            </section>
+          </div>
+
+          <section class="panel" id="desk-panel" aria-labelledby="desk-h">
+            <div class="panel-head">
+              <h2 id="desk-h">Desk data</h2>
+              <p class="panel-sub" id="desk-sub">What the skills wrote to <code>trader/</code>.</p>
+              <button type="button" class="btn btn-ghost btn-sm" id="desk-refresh">Refresh</button>
+            </div>
+            <div class="desk" id="desk"></div>
+          </section>
+        </div>
+
+        <!-- ============================== Paper desk ============================== -->
+        <div class="page" id="panel-paper" aria-labelledby="paper-h" hidden>
+          <div class="page-head">
+            <div class="page-title">
+              <h1 id="paper-h" tabindex="-1">Paper <span class="serif">desk</span></h1>
+              <p class="page-sub" id="paper-sub">Simulated cash account. Fills at delayed Yahoo prices plus slippage — no broker, no real money.</p>
+            </div>
+            <span class="mkt" id="paper-market" data-s="closed"><span class="dot" aria-hidden="true"></span><span id="paper-market-label">Market …</span></span>
+            <button type="button" class="btn btn-ghost btn-sm" id="paper-refresh">Refresh</button>
+          </div>
+
+                    <section class="hero" id="hero" aria-label="Weekly mission">
+            <div>
+              <span class="hero-chip"><span class="live-dot" data-s="on"></span><span id="hero-chip">Paper only</span></span>
+              <h2 id="hero-h"><span class="w" style="animation-delay:.45s">Weekly</span> <span class="w" style="animation-delay:.52s">mission —</span> <span class="w serif" style="animation-delay:.6s" id="hero-togo">…</span></h2>
+              <p id="hero-p">Loading the mission…</p>
+              <div class="hero-stats">
+                <div class="hero-stat"><b id="hero-eq">—</b><span>equity</span></div>
+                <div class="hero-stat"><b id="hero-pnl">—</b><span id="hero-pnl-l">total P&amp;L</span></div>
+                <div class="hero-stat"><b id="hero-cash">—</b><span>cash</span></div>
+              </div>
+              <div class="hero-actions"><button type="button" class="btn btn-primary" id="hero-bot">TradingBot controls ↓</button><a class="btn" href="#analysis">Open chart</a></div>
+            </div>
+            <div class="gauge" id="hero-gauge">
+              <svg viewBox="0 0 36 36" aria-hidden="true">
+                <circle class="g-track" cx="18" cy="18" r="15.9155" pathLength="100"/><circle class="g-val" id="hero-ring" cx="18" cy="18" r="15.9155" pathLength="100" style="stroke-dasharray:0 100"/></svg>
+              <div class="g-mid"><b id="hero-pct">—</b><span id="hero-pct-l">of target</span></div>
+            </div>
+          </section>
+
+          <section class="panel panel-flush" aria-label="Account summary">
+            <div class="tiles" id="paper-tiles"></div>
+            <div class="today" id="paper-today"></div>
+          </section>
+
+          <div class="split split-paper">
+            <div class="col">
+              <section class="panel" aria-labelledby="equity-h">
+                <div class="panel-head"><h2 id="equity-h">Equity curve</h2><p class="panel-sub" id="equity-sub"></p></div>
+                <div id="paper-equity"></div>
+              </section>
+              <section class="panel" aria-labelledby="pos-h">
+                <div class="panel-head"><h2 id="pos-h">Open positions</h2><p class="panel-sub" id="pos-sub"></p></div>
+                <div id="paper-positions"></div>
+              </section>
+            </div>
+            <div class="col">
+              <section class="panel bot" id="bot-panel" aria-labelledby="bot-h">
+                <div class="panel-head">
+                  <h2 id="bot-h">TradingBot</h2>
+                  <p class="panel-sub bot-label">TradingBot — Hermes Agent · local model · $0 API cost</p>
+                </div>
+                <div id="bot-body"></div>
+                <div class="bot-run">
+                  <div class="bot-run-head" id="bot-run-head"></div>
+                  <div class="stream stream-sm" id="bot-stream" role="log" aria-live="polite" aria-relevant="additions" aria-label="Latest TradingBot cycle output" tabindex="0">
+                    <p class="empty">No TradingBot cycles yet.</p>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <div class="folds">
+            <div class="col">
+              <details class="fold" id="fold-trades" data-fold="trades">
+                <summary><span class="fold-title"><h2 id="trades-h">Trade log</h2><span class="panel-sub" id="trades-sub"></span></span></summary>
+                <div class="fold-body"><div id="paper-trades"></div></div>
+              </details>
+              <details class="fold" id="memory-panel" data-fold="memory">
+                <summary><span class="fold-title"><h2 id="memory-h">Memory</h2><span class="panel-sub" id="memory-sub"></span></span></summary>
+                <div class="fold-body">
+                  <div class="fold-tools"><button type="button" class="btn btn-ghost btn-sm" id="memory-refresh">Refresh</button></div>
+                  <div id="memory-body"></div>
+                </div>
+              </details>
+            </div>
+            <div class="col">
+              <details class="fold mission" id="mission-panel" data-fold="mission">
+                <summary><span class="fold-title"><h2 id="mission-h">Mission</h2><span class="panel-sub">A standing goal TradingBot sees in every cycle and daily review.</span></span></summary>
+                <div class="fold-body"><div id="mission-body"></div></div>
+              </details>
+              <details class="fold" id="fold-rules" data-fold="rules">
+                <summary><span class="fold-title"><h2 id="rules-h">Rules</h2><span class="panel-sub">Checked in code on every order — the bot cannot loosen them.</span></span></summary>
+                <div class="fold-body"><div id="paper-rules"></div></div>
+              </details>
+              <details class="fold" id="fold-account" data-fold="account">
+                <summary><span class="fold-title"><h2 id="init-h">Account</h2><span class="panel-sub">Start or reset the paper account</span></span></summary>
+                <div class="fold-body"><div id="paper-init"></div></div>
+              </details>
+            </div>
+          </div>
+        </div>
+
+        <!-- ============================== Stock analysis (analysis.js) ============================== -->
+        <div class="page" id="panel-analysis" aria-labelledby="an-h" hidden>
+          <div class="page-head">
+            <div class="page-title">
+              <h1 id="an-h" tabindex="-1">Stock <span class="serif">analysis</span></h1>
+              <p class="page-sub">Yahoo data via the trader-chart skill — the same numbers TradingBot reads. Times in Vancouver (PT).</p>
+            </div>
+            <span class="an-live" id="an-live" data-s="off"><span class="dot" aria-hidden="true"></span><span id="an-live-label">Live off</span></span>
+          </div>
+
+          <section class="panel an-toolbar" aria-label="Symbol and chart controls">
+            <form class="an-search" id="an-form" autocomplete="off" role="search">
+              <label for="an-symbol" class="sr-only">Symbol</label>
+              <input id="an-symbol" class="an-input mono" maxlength="20" spellcheck="false" placeholder="Symbol, e.g. SPY or BTC-USD" aria-describedby="an-symbol-hint">
+              <button type="submit" class="btn btn-primary btn-sm">Load</button>
+              <span class="hint" id="an-symbol-hint">Letters, digits and . ^ = - (Yahoo symbols)</span>
             </form>
+            <div class="an-chips" id="an-chips" aria-label="Quick symbols"></div>
+            <div class="an-controls">
+              <fieldset class="seg" id="an-intervals"><legend class="sr-only">Interval</legend></fieldset>
+              <div class="an-toggles" id="an-overlays" role="group" aria-label="Overlays"></div>
+              <div class="an-toggles" id="an-panes" role="group" aria-label="Panes and views"></div>
+            </div>
+          </section>
+
+          <div class="split split-analysis">
+            <div class="col">
+              <section class="panel an-chart-panel" aria-labelledby="an-chart-h">
+                <div class="panel-head"><h2 id="an-chart-h"><span id="an-title">Chart</span></h2><p class="panel-sub" id="an-chart-sub"></p></div>
+                <div class="an-legend mono" id="an-legend" aria-live="off"></div>
+                <div id="an-charts">
+                  <div class="an-main" id="an-main" role="img" aria-label="Candlestick chart"></div>
+                  <div class="an-sub-chart" id="an-rsi" aria-label="RSI 14"></div>
+                  <div class="an-sub-chart an-macd" id="an-macd" aria-label="MACD"></div>
+                  <p class="an-attr">Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView</a> Lightweight Charts™</p>
+                </div>
+                <div id="an-tv" class="an-tv" hidden>
+                  <p class="an-tv-label"><strong>TradingView data · delayed · not visible to TradingBot</strong></p>
+                  <div class="an-tv-box" id="an-tv-box"></div>
+                </div>
+                <p class="empty" id="an-chart-msg" hidden></p>
+              </section>
+            </div>
+            <div class="col stack">
+              <section class="panel" aria-labelledby="an-snap-h">
+                <div class="panel-head"><h2 id="an-snap-h">Snapshot</h2><p class="panel-sub">What TradingBot sees from <code>chart.py snapshot</code>.</p></div>
+                <div id="an-snapshot"><p class="empty">Pick a symbol.</p></div>
+              </section>
+              <section class="panel" aria-labelledby="an-sim-h">
+                <div class="panel-head"><h2 id="an-sim-h">Simulation</h2><p class="panel-sub">Monte Carlo gate · stop 1.5× ATR14 · target 2R</p></div>
+                <div id="an-sim"></div>
+              </section>
+              <section class="panel" aria-labelledby="an-ask-h">
+                <div class="panel-head"><h2 id="an-ask-h">Ask TradingBot</h2><p class="panel-sub bot-label">Hermes · local model · analysis only — never trades</p></div>
+                <div id="an-ask"></div>
+                <div class="bot-run-head" id="an-run-head"></div>
+                <div class="stream stream-sm" id="an-stream" role="log" aria-live="polite" aria-relevant="additions" aria-label="TradingBot analysis output" tabindex="0">
+                  <p class="empty">No analysis run yet.</p>
+                </div>
+              </section>
+              <section class="panel" aria-labelledby="an-saved-h">
+                <div class="panel-head"><h2 id="an-saved-h">Saved analyses</h2><p class="panel-sub" id="an-saved-sub"></p></div>
+                <div id="an-saved"></div>
+              </section>
+              <section class="panel" aria-labelledby="an-ann-h">
+                <div class="panel-head"><h2 id="an-ann-h">Levels &amp; annotations</h2><p class="panel-sub">Your levels are shared with TradingBot.</p></div>
+                <div id="an-annotate"></div>
+                <div id="an-annotations"></div>
+              </section>
+            </div>
           </div>
         </div>
-      </section>
 
-      <!-- 4. Routines -->
-      <section class="panel" id="routines-panel" aria-labelledby="routines-h">
-        <div class="panel-head">
-          <h2 id="routines-h">Routines</h2>
-          <p class="panel-sub">Five desk routines. Fill the blanks, pick a variation, run.</p>
-        </div>
-        <ol class="routine-list" id="routine-list"></ol>
-        <div class="routine-detail" id="routine-detail"></div>
-      </section>
-    </div>
-
-    <!-- 5. Desk data -->
-    <section class="panel" id="desk-panel" aria-labelledby="desk-h">
-      <div class="panel-head">
-        <h2 id="desk-h">Desk data</h2>
-        <p class="panel-sub" id="desk-sub">What the skills wrote to <code>trader/</code>.</p>
-        <button type="button" class="btn btn-ghost" id="desk-refresh">Refresh</button>
-      </div>
-      <div class="desk" id="desk"></div>
-    </section>
-    </div>
-
-    <!-- Paper Desk -->
-    <div class="tabpanel" id="panel-paper" role="tabpanel" aria-labelledby="tab-paper" hidden>
-      <section class="panel mission" id="mission-panel" aria-labelledby="mission-h">
-        <div class="panel-head"><h2 id="mission-h">Mission</h2><p class="panel-sub">A standing goal TradingBot sees in every cycle and daily review.</p></div>
-        <div id="mission-body"></div>
-      </section>
-      <section class="panel" aria-labelledby="paper-h">
-        <div class="panel-head">
-          <h2 id="paper-h">Paper Desk</h2>
-          <p class="panel-sub" id="paper-sub">Simulated cash account. Fills at delayed Yahoo prices plus slippage — no broker, no real money.</p>
-          <span class="mkt" id="paper-market" data-s="closed"><span class="dot" aria-hidden="true"></span><span id="paper-market-label">Market …</span></span>
-          <button type="button" class="btn btn-ghost btn-sm" id="paper-refresh">Refresh</button>
-        </div>
-        <div class="tiles" id="paper-tiles"></div>
-        <div class="today" id="paper-today"></div>
-      </section>
-      <div class="split">
-        <div class="col">
-          <section class="panel" aria-labelledby="equity-h">
-            <div class="panel-head"><h2 id="equity-h">Equity curve</h2><p class="panel-sub" id="equity-sub"></p></div>
-            <div id="paper-equity"></div>
-          </section>
-          <section class="panel" aria-labelledby="pos-h">
-            <div class="panel-head"><h2 id="pos-h">Open positions</h2><p class="panel-sub" id="pos-sub"></p></div>
-            <div id="paper-positions"></div>
-          </section>
-          <section class="panel" aria-labelledby="trades-h">
-            <div class="panel-head"><h2 id="trades-h">Trade log</h2><p class="panel-sub" id="trades-sub"></p></div>
-            <div id="paper-trades"></div>
-          </section>
-          <section class="panel" id="memory-panel" aria-labelledby="memory-h">
-            <div class="panel-head">
-              <h2 id="memory-h">Memory</h2><p class="panel-sub" id="memory-sub"></p>
-              <button type="button" class="btn btn-ghost btn-sm" id="memory-refresh">Refresh</button>
+        <!-- ============================== Usage ============================== -->
+        <div class="page" id="panel-usage" aria-labelledby="usage-h" hidden>
+          <div class="page-head">
+            <div class="page-title">
+              <h1 id="usage-h" tabindex="-1">Usage <span class="serif">&amp; spend</span></h1>
+              <p class="page-sub" id="usage-sub">Claude Code spend and tokens from saved runs. TradingBot runs locally — $0 API cost.</p>
             </div>
-            <div id="memory-body"></div>
-          </section>
-        </div>
-        <div class="col">
-          <section class="panel bot" id="bot-panel" aria-labelledby="bot-h">
-            <div class="panel-head">
-              <h2 id="bot-h">TradingBot</h2>
-              <p class="panel-sub bot-label">TradingBot — Hermes Agent · local model · $0 API cost</p>
-            </div>
-            <div id="bot-body"></div>
-            <div class="bot-run">
-              <div class="bot-run-head" id="bot-run-head"></div>
-              <div class="stream stream-sm" id="bot-stream" role="log" aria-live="polite" aria-relevant="additions" aria-label="Latest TradingBot cycle output" tabindex="0">
-                <p class="empty">No TradingBot cycles yet.</p>
+            <button type="button" class="btn btn-ghost btn-sm" id="usage-refresh">Refresh</button>
+          </div>
+          <section class="hero u-hero" aria-label="Usage summary">
+            <div>
+              <span class="hero-chip"><span class="live-dot" data-s="on"></span><span id="u-chip">All saved runs</span></span>
+              <h2><span class="w" style="animation-delay:.45s" id="u-spent">$—</span> <span class="w" style="animation-delay:.52s">on Claude,</span> <span class="w serif" style="animation-delay:.6s">the rest ran free</span></h2>
+              <p id="u-p">TradingBot runs on the local model, so its tokens cost $0.</p>
+              <div class="hero-stats">
+                <div class="hero-stat"><b id="u-runs">—</b><span>runs saved</span></div>
+                <div class="hero-stat"><b id="u-tok">—</b><span>tokens, all engines</span></div>
+                <div class="hero-stat"><b id="u-today">—</b><span>Claude today</span></div>
               </div>
             </div>
-          </section>
-          <section class="panel" aria-labelledby="rules-h">
-            <div class="panel-head"><h2 id="rules-h">Rules</h2><p class="panel-sub">Checked in code on every order — the bot cannot loosen them.</p></div>
-            <div id="paper-rules"></div>
-          </section>
-          <section class="panel" aria-labelledby="init-h">
-            <div class="panel-head"><h2 id="init-h">Account</h2></div>
-            <div id="paper-init"></div>
-          </section>
-        </div>
-      </div>
-    </div>
-
-    <!-- Stock Analysis (analysis.js) -->
-    <div class="tabpanel" id="panel-analysis" role="tabpanel" aria-labelledby="tab-analysis" hidden>
-      <section class="panel" aria-labelledby="an-h">
-        <div class="panel-head">
-          <h2 id="an-h">Stock Analysis</h2>
-          <p class="panel-sub">Yahoo data via the trader-chart skill — the same numbers TradingBot reads. Times in Vancouver (PT).</p>
-          <span class="an-live" id="an-live" data-s="off"><span class="dot" aria-hidden="true"></span><span id="an-live-label">Live off</span></span>
-        </div>
-        <form class="an-search" id="an-form" autocomplete="off" role="search">
-          <label for="an-symbol" class="sr-only">Symbol</label>
-          <input id="an-symbol" class="an-input mono" maxlength="20" spellcheck="false" placeholder="Symbol, e.g. SPY or BTC-USD" aria-describedby="an-symbol-hint">
-          <button type="submit" class="btn btn-primary btn-sm">Load</button>
-          <span class="hint" id="an-symbol-hint">Letters, digits and . ^ = - (Yahoo symbols)</span>
-        </form>
-        <div class="an-chips" id="an-chips" aria-label="Quick symbols"></div>
-        <div class="an-controls">
-          <fieldset class="seg" id="an-intervals"><legend class="sr-only">Interval</legend></fieldset>
-          <div class="an-toggles" id="an-overlays" role="group" aria-label="Overlays"></div>
-          <div class="an-toggles" id="an-panes" role="group" aria-label="Panes and views"></div>
-        </div>
-      </section>
-      <div class="split">
-        <div class="col">
-          <section class="panel an-chart-panel" aria-labelledby="an-chart-h">
-            <div class="panel-head"><h2 id="an-chart-h"><span id="an-title">Chart</span></h2><p class="panel-sub" id="an-chart-sub"></p></div>
-            <div class="an-legend mono" id="an-legend" aria-live="off"></div>
-            <div id="an-charts">
-              <div class="an-main" id="an-main" role="img" aria-label="Candlestick chart"></div>
-              <div class="an-sub-chart" id="an-rsi" aria-label="RSI 14"></div>
-              <div class="an-sub-chart an-macd" id="an-macd" aria-label="MACD"></div>
-              <p class="an-attr">Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView</a> Lightweight Charts™</p>
-            </div>
-            <div id="an-tv" class="an-tv" hidden>
-              <p class="an-tv-label"><strong>TradingView data · delayed · not visible to TradingBot</strong></p>
-              <div class="an-tv-box" id="an-tv-box"></div>
-            </div>
-            <p class="empty" id="an-chart-msg" hidden></p>
-          </section>
-        </div>
-        <div class="col">
-          <section class="panel" aria-labelledby="an-snap-h">
-            <div class="panel-head"><h2 id="an-snap-h">Snapshot</h2><p class="panel-sub">What TradingBot sees from <code>chart.py snapshot</code>.</p></div>
-            <div id="an-snapshot"><p class="empty">Pick a symbol.</p></div>
-          </section>
-          <section class="panel" aria-labelledby="an-sim-h">
-            <div class="panel-head"><h2 id="an-sim-h">Simulation</h2><p class="panel-sub">Monte Carlo gate · stop 1.5× ATR14 · target 2R.</p></div>
-            <div id="an-sim"></div>
-          </section>
-          <section class="panel" aria-labelledby="an-ask-h">
-            <div class="panel-head"><h2 id="an-ask-h">Ask TradingBot</h2><p class="panel-sub bot-label">Hermes · local model · analysis only — never trades</p></div>
-            <div id="an-ask"></div>
-            <div class="bot-run-head" id="an-run-head"></div>
-            <div class="stream stream-sm" id="an-stream" role="log" aria-live="polite" aria-relevant="additions" aria-label="TradingBot analysis output" tabindex="0">
-              <p class="empty">No analysis run yet.</p>
+            <div class="gauge">
+              <svg viewBox="0 0 36 36" aria-hidden="true"><circle class="g-track" cx="18" cy="18" r="15.9155" pathLength="100"/><circle class="g-val" id="u-ring" cx="18" cy="18" r="15.9155" pathLength="100" style="stroke-dasharray:0 100"/></svg>
+              <div class="g-mid"><b id="u-local">—</b><span>of tokens ran locally</span></div>
             </div>
           </section>
-          <section class="panel" aria-labelledby="an-saved-h">
-            <div class="panel-head"><h2 id="an-saved-h">Saved analyses</h2><p class="panel-sub" id="an-saved-sub"></p></div>
-            <div id="an-saved"></div>
-          </section>
-          <section class="panel" aria-labelledby="an-ann-h">
-            <div class="panel-head"><h2 id="an-ann-h">Levels &amp; annotations</h2><p class="panel-sub">Your levels are shared with TradingBot.</p></div>
-            <div id="an-annotate"></div>
-            <div id="an-annotations"></div>
-          </section>
-        </div>
-      </div>
-    </div>
-
-    <!-- Usage -->
-    <div class="tabpanel" id="panel-usage" role="tabpanel" aria-labelledby="tab-usage" hidden>
-      <section class="panel" aria-labelledby="usage-h">
-        <div class="panel-head">
-          <h2 id="usage-h">Usage</h2>
-          <p class="panel-sub" id="usage-sub">Claude Code spend and tokens from saved runs. TradingBot runs locally — $0 API cost.</p>
-          <button type="button" class="btn btn-ghost btn-sm" id="usage-refresh">Refresh</button>
-        </div>
-        <div class="tiles" id="usage-tiles"></div>
-      </section>
-      <div class="split split-even">
-        <section class="panel" aria-labelledby="ucost-h">
-          <div class="panel-head"><h2 id="ucost-h">Claude cost per day</h2><p class="panel-sub" id="ucost-sub"></p></div>
-          <div id="usage-cost"></div>
-        </section>
-        <section class="panel" aria-labelledby="utok-h">
-          <div class="panel-head"><h2 id="utok-h">Tokens by engine</h2><p class="panel-sub" id="utok-sub"></p></div>
-          <div id="usage-tokens"></div>
-        </section>
-      </div>
-      <section class="panel" aria-labelledby="ukind-h">
-        <div class="panel-head"><h2 id="ukind-h">By kind</h2><p class="panel-sub">Every saved run, grouped by what started it.</p></div>
-        <div id="usage-kinds"></div>
-      </section>
-    </div>
-    <!-- Dev -->
-    <div class="tabpanel" id="panel-dev" role="tabpanel" aria-labelledby="tab-dev" hidden>
-      <section class="panel" aria-labelledby="dev-h">
-        <div class="panel-head">
-          <h2 id="dev-h">Dev</h2>
-          <p class="panel-sub" id="dev-sub">TradingBot codes in its own git worktree on hermes/dev. You run the tests, read the diff and merge into main.</p>
-          <button type="button" class="btn btn-ghost btn-sm" id="dev-refresh">Refresh</button>
-        </div>
-        <div id="dev-status"></div>
-        <form class="goal dev-goal" id="dev-form" autocomplete="off">
-          <label for="dev-prompt" class="goal-label">Ask TradingBot to build…</label>
-          <textarea id="dev-prompt" rows="3" maxlength="20000" placeholder="e.g. Add a trailing-stop option to the Paper Desk positions table, with tests"></textarea>
-          <div class="goal-row">
-            <span class="hint">Runs Hermes in developer mode (terminal, files, skills, web) inside the worktree. It never touches main.</span>
-            <span class="kbd-hint">Ctrl + Enter to send</span>
-            <button type="submit" class="btn btn-primary" id="dev-send">Start dev run</button>
+          <div class="u-grid">
+            <section class="panel" aria-labelledby="ucost-h">
+              <div class="panel-head"><h2 id="ucost-h">Claude cost per day</h2><p class="panel-sub" id="ucost-sub"></p></div>
+              <div class="u-bars" id="usage-cost"></div>
+            </section>
+            <section class="panel" aria-labelledby="utok-h">
+              <div class="panel-head"><h2 id="utok-h">Tokens by engine</h2><p class="panel-sub" id="utok-sub"></p></div>
+              <div id="usage-tokens"></div>
+            </section>
           </div>
-        </form>
-      </section>
-      <div class="split">
-        <div class="col">
-          <section class="panel" aria-labelledby="devrun-h">
-            <div class="panel-head"><h2 id="devrun-h">Live run</h2></div>
-            <div class="bot-run-head" id="dev-run-head"></div>
-            <div class="stream" id="dev-stream" role="log" aria-live="polite" aria-relevant="additions" aria-label="Latest dev run output" tabindex="0">
-              <p class="empty">No dev runs yet.</p>
-            </div>
-          </section>
-          <section class="panel" aria-labelledby="devdiff-h">
-            <div class="panel-head"><h2 id="devdiff-h">Diff</h2><p class="panel-sub" id="dev-diff-sub"></p></div>
-            <div id="dev-diff"></div>
+          <section class="panel" aria-labelledby="ukind-h">
+            <div class="panel-head"><h2 id="ukind-h">By kind</h2><p class="panel-sub">Every saved run, grouped by what started it.</p></div>
+            <div class="u-rows" id="usage-kinds"></div>
           </section>
         </div>
-        <div class="col">
-          <section class="panel" aria-labelledby="devcommits-h">
-            <div class="panel-head"><h2 id="devcommits-h">Commits</h2><p class="panel-sub" id="dev-commits-sub"></p></div>
-            <div id="dev-commits"></div>
-          </section>
-          <section class="panel" aria-labelledby="devfiles-h">
-            <div class="panel-head"><h2 id="devfiles-h">Files changed</h2><p class="panel-sub" id="dev-files-sub"></p></div>
-            <div id="dev-files"></div>
-          </section>
-          <section class="panel" aria-labelledby="devact-h">
-            <div class="panel-head"><h2 id="devact-h">Test, merge or discard</h2></div>
-            <div id="dev-actions"></div>
-          </section>
-        </div>
-      </div>
-    </div>
-  </main>
 
-  <footer class="disclaimer" role="contentinfo">
-    <strong>Not financial advice</strong> · Paper trading by default · Orders need your typed <em>yes</em> in Claude Code — this dashboard never places orders.
-  </footer>
+        <!-- ============================== Dev ============================== -->
+        <div class="page" id="panel-dev" aria-labelledby="dev-h" hidden>
+          <div class="page-head">
+            <div class="page-title">
+              <h1 id="dev-h" tabindex="-1"><span class="serif">Dev</span></h1>
+              <p class="page-sub" id="dev-sub">TradingBot codes in its own git worktree on hermes/dev. You run the tests, read the diff and merge into main.</p>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="dev-refresh">Refresh</button>
+          </div>
+          <section class="panel" aria-label="Dev branch status and new run">
+            <div id="dev-status"></div>
+            <form class="goal dev-goal" id="dev-form" autocomplete="off">
+              <label for="dev-prompt" class="goal-label">Ask TradingBot to build…</label>
+              <textarea id="dev-prompt" rows="3" maxlength="20000" placeholder="e.g. Add a trailing-stop option to the Paper Desk positions table, with tests"></textarea>
+              <div class="goal-row">
+                <span class="hint">Runs Hermes in developer mode (terminal, files, skills, web) inside the worktree. It never touches main.</span>
+                <span class="kbd-hint"><kbd>Ctrl</kbd> <kbd>Enter</kbd> to send</span>
+                <button type="submit" class="btn btn-primary" id="dev-send">Start dev run</button>
+              </div>
+            </form>
+          </section>
+          <div class="split split-dev">
+            <div class="col">
+              <section class="panel" aria-labelledby="devrun-h">
+                <div class="panel-head"><h2 id="devrun-h">Live run</h2></div>
+                <div class="bot-run-head" id="dev-run-head"></div>
+                <div class="stream" id="dev-stream" role="log" aria-live="polite" aria-relevant="additions" aria-label="Latest dev run output" tabindex="0">
+                  <p class="empty">No dev runs yet.</p>
+                </div>
+              </section>
+              <section class="panel" aria-labelledby="devdiff-h">
+                <div class="panel-head"><h2 id="devdiff-h">Diff</h2><p class="panel-sub" id="dev-diff-sub"></p></div>
+                <div id="dev-diff"></div>
+              </section>
+            </div>
+            <div class="col stack">
+              <section class="panel" aria-labelledby="devcommits-h">
+                <div class="panel-head"><h2 id="devcommits-h">Commits</h2><p class="panel-sub" id="dev-commits-sub"></p></div>
+                <div id="dev-commits"></div>
+              </section>
+              <section class="panel" aria-labelledby="devfiles-h">
+                <div class="panel-head"><h2 id="devfiles-h">Files changed</h2><p class="panel-sub" id="dev-files-sub"></p></div>
+                <div id="dev-files"></div>
+              </section>
+              <section class="panel" aria-labelledby="devact-h">
+                <div class="panel-head"><h2 id="devact-h">Test, merge or discard</h2></div>
+                <div id="dev-actions"></div>
+              </section>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <footer class="disclaimer" role="contentinfo">
+        <strong>Not financial advice</strong> · Paper trading by default · Orders need your typed <em>yes</em> in Claude Code — this dashboard never places orders.
+      </footer>
+    </div>
+  </div>
+
+  <!-- Command palette (palette.js): Ctrl K / ⌘K. Pages, symbols and safe actions only — no reset, merge, discard or orders. -->
+  <dialog class="palette" id="palette" aria-labelledby="palette-title">
+    <h2 class="sr-only" id="palette-title">Command palette</h2>
+    <div class="palette-field">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" aria-describedby="palette-help" placeholder="Pages, symbols and actions" autocomplete="off" spellcheck="false">
+      <kbd>Esc</kbd>
+    </div>
+    <div class="palette-list" id="palette-list" role="listbox" aria-label="Results"></div>
+    <p class="palette-foot" id="palette-help"><kbd>↑</kbd> <kbd>↓</kbd> move · <kbd>Enter</kbd> run · <kbd>Esc</kbd> close</p>
+    <p class="sr-only" id="palette-status" role="status" aria-live="polite"></p>
+  </dialog>
 
   <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
   <div class="toasts" id="toasts" role="status" aria-live="assertive"></div>
 
   <script src="vendor/lightweight-charts.standalone.production.js"></script>
   <script type="module" src="app.js"></script>
+  <script type="module" src="hero.js"></script>
 </body>
 </html>
