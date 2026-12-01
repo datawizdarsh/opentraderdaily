@@ -1,4 +1,4 @@
-// Research page: TradingBot's study notes from verified sources, per future desk, and the hourly study schedule.
+// Research page: TradingBot's study notes from verified sources, per future desk, and the study schedule.
 // Data via /api/research; study runs via POST /api/research/study; the hourly toggle via POST /api/tradingbot.
 // All text through textContent (h()); source links are https URLs the server already checked against the allowlist.
 import { h, $, clear, FINAL, fmtWhenET, fmtIn, api, toast } from './lib.js';
@@ -52,8 +52,8 @@ async function toggleStudy() {
   const on = !(R.data?.study?.enabled);
   try {
     await api('/api/tradingbot', { method: 'POST', body: { studyEnabled: on } });
-    toast(on ? 'Hourly study switched on.' : 'Hourly study switched off.', 'ok');
-  } catch (e) { toast(`Could not change hourly study: ${e.message}`, 'error'); }
+    toast(on ? 'Study sessions switched on.' : 'Study sessions switched off.', 'ok');
+  } catch (e) { toast(`Could not change study sessions: ${e.message}`, 'error'); }
   load();
 }
 
@@ -93,13 +93,13 @@ function renderStatus() {
   if (R.err) { el.textContent = `Could not load research: ${R.err}`; return; }
   if (!s) { el.textContent = ''; return; }
   btn.setAttribute('aria-pressed', s.enabled ? 'true' : 'false');
-  btn.textContent = s.enabled ? 'Hourly study: on' : 'Hourly study: off';
-  btn.title = s.enabled ? 'Switch off the hourly study sessions' : 'Switch on hourly study sessions (only while the desk is idle)';
+  btn.textContent = s.enabled ? 'Study: on' : 'Study: off';
+  btn.title = s.enabled ? 'Switch off the scheduled study sessions' : 'Switch on scheduled study sessions (only while the desk is idle)';
   const parts = [];
   if (s.last) parts.push(`last session ${fmtWhenET(s.last)}${s.lastStatus && s.lastStatus !== 'done' ? ` (${s.lastStatus})` : ''}`);
   else parts.push('no study session yet');
   if (s.enabled && s.next) parts.push(`next ${Date.parse(s.next) <= Date.now() + 60_000 ? 'when the desk is idle' : `${fmtWhenET(s.next)} (${fmtIn(s.next)}), if the desk is idle`}`);
-  if (!s.enabled) parts.push('hourly study is off');
+  if (!s.enabled) parts.push('study is off');
   if (s.note) parts.push(s.note);
   clear(el).append(parts.join(' · '));
   if (s.lastRunId && ctx?.openRun) {
