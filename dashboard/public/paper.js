@@ -11,6 +11,7 @@ let ctx = null;
 const P = { paper: null, bot: null, err: null, botErr: null, dirty: true, botDirty: true };
 let botView = null;
 let paperTimer = null, botTimer = null;
+let Z = null, zErr = null;
 
 // The account strip (shell.js) listens here so it never fetches on its own.
 const dataListeners = new Set();
@@ -24,8 +25,9 @@ export function initPaper(c) {
     getRun: ctx.getRun,
     onStatus: () => renderBotRunHead(),
   });
-  $('paper-refresh').addEventListener('click', () => { loadPaper(); loadBot(); });
-  onTab((t) => { if (t === 'paper') { if (P.dirty) renderPaper(); if (P.botDirty) renderBot(); } });
+  $('paper-refresh').addEventListener('click', () => { loadPaper(); loadBot(); loadZerodte(); });
+  onTab((t) => { if (t === 'paper') { if (P.dirty) renderPaper(); if (P.botDirty) renderBot(); loadZerodte(); } });
+  setInterval(() => { if (currentTab() === 'paper') loadZerodte(); }, 60_000);
   let lastW = 0;
   window.addEventListener('resize', () => {
     clearTimeout(initPaper._rz);
@@ -35,6 +37,7 @@ export function initPaper(c) {
   $('bot-body').addEventListener('focusout', () => setTimeout(() => { if (P.botDeferred && !$('bot-body').contains(document.activeElement)) renderBot(); }, 0));
   loadPaper();
   loadBot();
+  loadZerodte();
   setInterval(() => { if (currentTab() === 'paper') { renderBotStatsOnly(); } }, 30_000);
 }
 
@@ -61,6 +64,67 @@ async function loadPaper() {
   if (currentTab() === 'paper') renderPaper(); else { P.dirty = true; renderMarketOnly(); }
   emitData();
 }
+async function loadZerodte() {
+  try { Z = await api('/api/zerodte'); zErr = null; } catch (e) { zErr = e.message; }
+  renderZerodte();
+}
+// trigger.log lines start with a local ISO time (this machine runs on PT); shown as-is with the PT label
+const logLine = (l) => { const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}):\d{2}\s+(.*)$/.exec(l); return m ? `${m[1]} ${m[2]} PT  ${m[3]}` : l; };
+function renderZerodte() {
+  const box = clear($('zerodte-body'));
+  if (!Z) { box.append(h('p', { class: 'empty', text: zErr ? `0DTE unavailable: ${zErr}` : 'Loading…' })); return; }
+  const a = Z.account?.account;
+  if (!a) {
+    box.append(h('p', { class: 'empty', text: 'No 0DTE account yet.' + (Z.account?.error ? ` (${Z.account.error})` : '') }));
+  } else {
+    box.append(h('div', { class: 'tiles' },
+      tile('Equity', fmtMoney(a.equity), h('span', null, 'start ', fmtMoney(a.start_balance))),
+      tile('Cash', fmtMoney(a.cash)),
+      tile('P&L', pnl(a.total_pnl), h('span', null, signedPct(a.total_pnl_pct, 1))),
+      tile('Budget used today', `${fmtMoney(Z.spentToday)} of ${fmtMoney(Z.budget)}`, h('span', { text: `${fmtMoney(Math.max(0, Z.budget - Z.spentToday))} left` }))));
+    const pos = (Z.account.positions || []).filter((p) => p.type === 'option');
+    box.append(h('h3', { text: 'Open option positions' }));
+    if (!pos.length) box.append(h('p', { class: 'empty', text: 'No open 0DTE positions.' }));
+    else box.append(dataTable([
+      { label: 'Symbol', cls: 'sym', get: (p) => p.symbol },
+      { label: 'Qty', num: true, get: (p) => `${p.qty} ct` },
+      { label: 'Entry', num: true, get: (p) => fmtNum(p.entry, 2) },
+      { label: 'Stop', num: true, get: (p) => p.stop == null ? '—' : fmtNum(p.stop, 2) },
+      { label: 'Target', num: true, get: (p) => p.target == null ? '—' : fmtNum(p.target, 2) },
+      { label: 'Unrealized', num: true, get: (p) => h('span', null, pnl(p.unrealized_pnl), h('span', { class: 'sub-num', text: ' ' + signedPct(p.unrealized_pct, 1) })) },
+    ], pos, { caption: 'Open 0DTE positions' }));
+  }
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
+  const tr = (Z.trades || []).filter((t) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date(t.t)) === day)
+    .sort((x, y) => (Date.parse(y.t) || 0) - (Date.parse(x.t) || 0));
+  box.append(h('h3', { text: "Today's 0DTE trades" }));
+  if (!tr.length) box.append(h('p', { class: 'empty', text: 'No 0DTE fills today.' }));
+  else box.append(dataTable([
+    { label: 'Time (PT)', get: (t) => h('span', { class: 'mono nowrap', text: shortWhen(t.t) }) },
+    { label: 'Fill', get: (t) => String(t.action || t.side || '').toUpperCase() },
+    { label: 'Symbol', cls: 'sym', get: (t) => t.symbol },
+    { label: 'Qty', num: true, get: (t) => t.qty },
+    { label: 'Price', num: true, get: (t) => fmtNum(t.price, 2) },
+    { label: 'Realized P&L', num: true, get: (t) => t.realized_pnl == null ? null : pnl(t.realized_pnl) },
+  ], tr, { caption: "Today's 0DTE fills" }));
+  const r = Z.rank;
+  box.append(h('h3', { text: 'Latest rank' }));
+  if (!r) box.append(h('p', { class: 'empty', text: 'No rank file yet.' }));
+  else {
+    box.append(h('p', { class: 'panel-sub', text: `${fmtWhenET(r.generated_utc)} · VIX ${r.vix ?? '—'} · take: ${r.take?.length ? r.take.map((x) => (typeof x === 'string' ? x : x.symbol)).join(', ') : 'none'}${r.note ? ' · ' + r.note : ''}` }));
+    if (r.candidates.length) box.append(dataTable([
+      { label: 'Symbol', cls: 'sym', get: (c) => c.symbol },
+      { label: 'Verdict', get: (c) => c.verdict },
+      { label: 'EV R', num: true, get: (c) => c.ev_r == null ? '—' : fmtNum(c.ev_r, 2) },
+      { label: 'P(target)', num: true, get: (c) => c.p_target_first == null ? '—' : fmtNum(c.p_target_first * 100, 0) + '%' },
+      { label: 'Cost', num: true, get: (c) => c.cost == null ? '—' : fmtMoney(c.cost) },
+      { label: 'Trend', num: true, get: (c) => c.trend_align ?? '—' },
+    ], r.candidates, { caption: 'Top 0DTE candidates' }));
+  }
+  box.append(h('h3', { text: 'Activity log' }));
+  box.append(Z.log?.length ? h('pre', { class: 'mono', text: Z.log.map(logLine).join('\n') }) : h('p', { class: 'empty', text: 'No activity logged.' }));
+}
+
 async function loadBot() {
   try { P.bot = await api('/api/tradingbot'); P.botErr = null; }
   catch (e) { P.botErr = e.message; }
@@ -74,12 +138,15 @@ function renderBotIfVisible() {
 }
 
 // ---------------------------------------------------------------- account
-const hasAccount = () => P.paper && P.paper.exists !== false && P.paper.status && P.paper.status.account;
+// The renderers below take (target elements, /api/paper data) so other agent pages (phil.js) reuse them.
+export const hasAccountOf = (paper) => !!(paper && paper.exists !== false && paper.status && paper.status.account);
+const hasAccount = () => hasAccountOf(P.paper);
 const pct = (v) => v == null || isNaN(+v) ? null : +v; // *_pct fields are percent units (15 = 15%)
 // account halt: equity at or below halt_level (default start − 10%) stops all trading until reset
-function haltInfo() {
-  if (!hasAccount()) return null;
-  const st = P.paper.status, a = st.account;
+const haltInfo = () => haltInfoOf(P.paper);
+function haltInfoOf(paper) {
+  if (!hasAccountOf(paper)) return null;
+  const st = paper.status, a = st.account;
   const start = +a.start_balance || 500;
   const haltPct = Math.abs(+(st.rules?.account_halt_pct ?? st.rules?.max_account_loss_pct ?? 10));
   const level = isFinite(+a.halt_level) && +a.halt_level > 0 ? +a.halt_level : start * (1 - haltPct / 100);
@@ -119,20 +186,24 @@ function tile(label, value, detail, extra) {
   return h('div', { class: 'tile' }, h('div', { class: 'l', text: label }), h('div', { class: 'v' }, value), detail ? h('div', { class: 'd' }, detail) : null, extra || null);
 }
 function renderTiles() {
-  const box = clear($('paper-tiles'));
-  if (P.err && !P.paper) { box.append(h('div', { class: 'desk-empty' }, h('strong', { text: 'Paper account unavailable' }), P.err)); return; }
-  if (!P.paper) { box.append(h('p', { class: 'empty', text: 'Loading…' })); return; }
-  if (!hasAccount()) {
-    box.append(h('div', { class: 'desk-empty' }, h('strong', { text: 'No paper account yet' }),
-      'Create one in the Account card (default $500). The TradingBot and Claude trade it with simulated fills.'));
-    $('paper-sub').textContent = 'No account yet.';
+  renderTilesInto($('paper-tiles'), P.paper, { err: P.err, subEl: $('paper-sub'), onReset: goToReset,
+    emptyText: 'Create one in the Account card (default $500). The TradingBot and Claude trade it with simulated fills.' });
+}
+/** opts: {err, subEl, emptyText, onReset} — emptyText null renders nothing for a missing account (caller shows its own empty state). */
+export function renderTilesInto(box, paper, { err = null, subEl = null, emptyText = null, onReset = null } = {}) {
+  clear(box);
+  if (err && !paper) { box.append(h('div', { class: 'desk-empty' }, h('strong', { text: 'Paper account unavailable' }), err)); return; }
+  if (!paper) { box.append(h('p', { class: 'empty', text: 'Loading…' })); return; }
+  if (!hasAccountOf(paper)) {
+    if (emptyText) box.append(h('div', { class: 'desk-empty' }, h('strong', { text: 'No paper account yet' }), emptyText));
+    if (subEl) subEl.textContent = 'No account yet.';
     return;
   }
-  const st = P.paper.status, a = st.account;
+  const st = paper.status, a = st.account;
   const start = +a.start_balance || 500;
   const eq = +a.equity, total = eq - start, totalPct = start ? total / start * 100 : null;
   const max = st.rules?.max_open_positions ?? 10;
-  $('paper-sub').textContent = `Started ${a.created ? fmtWhenET(a.created) : ''} with ${fmtMoney(start)} · simulated fills at delayed prices plus slippage.`;
+  if (subEl) subEl.textContent = `Started ${a.created ? fmtWhenET(a.created) : ''} with ${fmtMoney(start)} · simulated fills at delayed prices plus slippage.`;
   box.append(
     tile('Equity', fmtMoney(eq), h('span', null, pnl(total), ` vs ${fmtMoney(start)} start`)),
     tile('Cash', fmtMoney(a.cash), eq ? `${Math.round(+a.cash / eq * 100)}% of equity` : ''),
@@ -140,7 +211,7 @@ function renderTiles() {
     tile('Return vs start', pnl(totalPct, signedPct(totalPct)), `since ${a.created ? new Date(a.created).toLocaleDateString('en-US', { timeZone: TZ, month: 'short', day: 'numeric' }) : 'start'}`),
     tile('Open positions', `${st.open_count ?? (st.positions || []).length} / ${max}`, 'max open at once'),
   );
-  const hi = haltInfo();
+  const hi = haltInfoOf(paper);
   if (hi) {
     const share = hi.limitPct ? hi.lossPct / hi.limitPct : 0;
     const lv = hi.halted ? 'bad' : levelOf(share, 0.5);
@@ -152,16 +223,17 @@ function renderTiles() {
       box.prepend(h('div', { class: 'banner banner-halt', dataset: { lv: 'bad' }, role: 'alert' },
         h('span', { class: 'lv-icon', 'aria-hidden': 'true', text: '✕' }),
         h('span', null, h('strong', { text: 'HALTED · Trading halted — reset the account to resume. ' }), why + at, ' ',
-          h('button', { type: 'button', class: 'btn btn-sm btn-danger', onclick: goToReset }, 'Go to reset'))));
+          onReset ? h('button', { type: 'button', class: 'btn btn-sm btn-danger', onclick: onReset }, 'Go to reset') : null)));
     }
   }
 }
 
 // ---- Today strip: day P&L, quota, daily loss limit, entries-blocked banner
-function renderToday() {
-  const box = clear($('paper-today'));
-  if (!hasAccount()) return;
-  const st = P.paper.status, d = st.day, R = st.rules || {};
+function renderToday() { renderTodayInto($('paper-today'), P.paper); }
+export function renderTodayInto(el, paper) {
+  const box = clear(el);
+  if (!hasAccountOf(paper)) return;
+  const st = paper.status, d = st.day, R = st.rules || {};
   if (!d) return;
   const quota = +(R.min_trades_per_day ?? 1);
   const done = +(d.trades_today ?? 0);
@@ -188,17 +260,17 @@ function renderToday() {
 }
 
 // ---- equity curve (single series line, $500 start reference, crosshair + keyboard tooltip)
-function renderEquity() {
-  const box = clear($('paper-equity'));
-  const sub = $('equity-sub');
-  if (!hasAccount()) { sub.textContent = ''; box.append(h('p', { class: 'empty', text: 'The curve starts once an account exists.' })); return; }
-  const start = +P.paper.status.account.start_balance || 500;
-  const pts = (P.paper.equity || []).map((p) => ({ t: Date.parse(p.t), v: +p.equity, cash: +p.cash })).filter((p) => isFinite(p.t) && isFinite(p.v)).sort((a, b) => a.t - b.t);
+function renderEquity() { renderEquityInto($('paper-equity'), $('equity-sub'), P.paper); }
+export function renderEquityInto(el, sub, paper) {
+  const box = clear(el);
+  if (!hasAccountOf(paper)) { sub.textContent = ''; box.append(h('p', { class: 'empty', text: 'The curve starts once an account exists.' })); return; }
+  const start = +paper.status.account.start_balance || 500;
+  const pts = (paper.equity || []).map((p) => ({ t: Date.parse(p.t), v: +p.equity, cash: +p.cash })).filter((p) => isFinite(p.t) && isFinite(p.v)).sort((a, b) => a.t - b.t);
   if (pts.length < 2) { sub.textContent = ''; box.append(h('p', { class: 'empty', text: 'Not enough equity points yet — the monitor adds one per minute while it runs.' })); return; }
   const last = pts[pts.length - 1];
   sub.textContent = `${pts.length} points · ${fmtWhenET(new Date(pts[0].t).toISOString())} → ${fmtWhenET(new Date(last.t).toISOString())}`;
   const W = widthOf(box), H = W < 500 ? 220 : 280, L = 58, R = W < 500 ? 64 : 84, T = 14, B = 26;
-  const halt = haltInfo();
+  const halt = haltInfoOf(paper);
   let lo = Math.min(start, halt ? halt.level : start, ...pts.map((p) => p.v)), hi = Math.max(start, ...pts.map((p) => p.v));
   const pad = (hi - lo) * 0.1 || start * 0.02; lo -= pad; hi += pad;
   const t0 = pts[0].t, t1 = last.t;
@@ -283,11 +355,11 @@ function riskCell(p, limit) {
   const lv = r >= limit ? 'bad' : r >= 10 ? 'warn' : 'ok';
   return meter(r / limit, lv, `${r.toFixed(1)}%`, `Risk to stop ${r.toFixed(1)}% of the ${limit}% per-trade limit`);
 }
-function renderPositions() {
-  const box = clear($('paper-positions'));
-  const sub = $('pos-sub');
-  if (!hasAccount()) { sub.textContent = ''; box.append(h('p', { class: 'empty', text: 'No account.' })); return; }
-  const st = P.paper.status, pos = st.positions || [];
+function renderPositions() { renderPositionsInto($('paper-positions'), $('pos-sub'), P.paper); }
+export function renderPositionsInto(el, sub, paper) {
+  const box = clear(el);
+  if (!hasAccountOf(paper)) { sub.textContent = ''; box.append(h('p', { class: 'empty', text: 'No account.' })); return; }
+  const st = paper.status, pos = st.positions || [];
   const limit = +(st.rules?.max_loss_pct_per_trade ?? 15);
   sub.textContent = `Risk to stop is measured against the ${limit}% per-trade limit · amber from 10%, red at ${limit}%.`;
   if (!pos.length) { box.append(h('p', { class: 'empty', text: 'Flat — no open positions.' })); return; }
@@ -308,11 +380,11 @@ function renderPositions() {
 }
 
 // ---- trade log
-function renderTrades() {
-  const box = clear($('paper-trades'));
-  const sub = $('trades-sub');
-  if (!hasAccount()) { sub.textContent = ''; box.append(h('p', { class: 'empty', text: 'No account.' })); return; }
-  const tr = [...(P.paper.trades || [])].sort((a, b) => (Date.parse(b.t) || 0) - (Date.parse(a.t) || 0));
+function renderTrades() { renderTradesInto($('paper-trades'), $('trades-sub'), P.paper); }
+export function renderTradesInto(el, sub, paper) {
+  const box = clear(el);
+  if (!hasAccountOf(paper)) { sub.textContent = ''; box.append(h('p', { class: 'empty', text: 'No account.' })); return; }
+  const tr = [...(paper.trades || [])].sort((a, b) => (Date.parse(b.t) || 0) - (Date.parse(a.t) || 0));
   const closed = tr.filter((t) => t.realized_pnl != null);
   const wins = closed.filter((t) => +t.realized_pnl > 0).length;
   const gaps = tr.filter((t) => t.gap).length;
@@ -441,6 +513,41 @@ async function postBot(body, okMsg) {
   loadBot();
 }
 
+// ---- Ollama models block (load / unload / pin) ----
+const MODEL_ROLE = { main: 'Main · study, 0DTE, manual runs', fast: 'Fast · scheduled cycles' };
+const M = { data: null, err: null, busy: null, timer: null };
+async function loadModels() {
+  try { M.data = await api('/api/models'); M.err = null; } catch (e) { M.err = e.message; }
+  renderModels();
+}
+async function modelAction(name, act) {
+  M.busy = name; M.err = null; renderModels();
+  try { M.data = await api('/api/models/' + act, { method: 'POST', body: { model: name } }); }
+  catch (e) { M.err = e.message; }
+  M.busy = null; renderModels();
+}
+function renderModels() {
+  const box = document.getElementById('bot-models');
+  if (!box) return;
+  if (!M.timer) M.timer = setInterval(() => { if (currentTab() === 'paper' && !M.busy) loadModels(); }, 30000);
+  const rows = (M.data?.models || []).map((m) => {
+    const busy = M.busy === m.name;
+    const status = !m.installed ? 'Not installed' : m.loaded ? (m.pinned ? 'Loaded · stays loaded' : 'Loaded · unloads after 2 min idle') : 'Not loaded';
+    const size = [m.sizeGb != null ? `${m.sizeGb} GB` : null, m.loaded && m.gpuPct != null ? `${m.gpuPct}% on GPU` : null].filter(Boolean).join(' · ');
+    const btn = h('button', { class: 'btn', type: 'button', disabled: busy || !m.installed || (M.busy && !busy) ? 'true' : null,
+      text: busy ? (m.loaded ? 'Unloading…' : 'Loading…') : (m.loaded && m.pinned ? 'Unload' : 'Load') });
+    btn.addEventListener('click', () => modelAction(m.name, m.loaded && m.pinned ? 'unload' : 'load'));
+    return h('div', { class: 'model-row' },
+      h('div', null, h('strong', { text: m.name }), h('div', { class: 'hint', text: MODEL_ROLE[m.role] || m.role })),
+      h('span', { class: 'pill', dataset: { s: m.loaded ? 'running' : 'idle' }, text: status }),
+      h('span', { class: 'hint', text: size }), btn);
+  });
+  clear(box);
+  put(box, h('div', { class: 'field' }, h('label', { text: 'Models' })), rows,
+    M.err ? h('div', { class: 'hint', dataset: { lv: 'bad' }, text: M.err }) : null,
+    M.data && M.data.up === false ? h('div', { class: 'hint', text: 'Ollama is not responding.' }) : null);
+}
+
 function renderBot() {
   const body = $('bot-body');
   if (body.contains(document.activeElement) && /^(SELECT|INPUT)$/.test(document.activeElement.tagName)) { P.botDeferred = true; return; }
@@ -505,6 +612,7 @@ function renderBot() {
     h('div', { class: 'bot-controls' },
       h('div', { class: 'field' }, h('label', { for: 'bot-model', text: `Model (${b.provider || 'ollama'})` }), sel),
       h('div', { class: 'field' }, h('label', { for: 'bot-minutes', text: 'Cycle minutes' }), mins)),
+    h('div', { class: 'bot-models', id: 'bot-models' }),
     h('dl', { class: 'bot-stats', id: 'bot-stats' }),
     h('div', { class: 'bot-esc' }, h('span', { class: 'l', text: 'Escalations to Claude today' }),
       meter(escShare, escLv, `${used} / ${lim}${escShare >= 1 ? ' · limit reached' : ''}`, `${used} of ${lim} daily escalations to Claude used`)),
@@ -512,6 +620,8 @@ function renderBot() {
   );
   renderBotStatsOnly();
   updateBotRun();
+  renderModels();
+  if (!M.data && !M.err && !M.busy) loadModels();
 }
 function renderBotStatsOnly() {
   const dl = $('bot-stats');

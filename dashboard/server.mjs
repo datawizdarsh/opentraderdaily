@@ -8,6 +8,10 @@ import os from 'node:os';
 import readline from 'node:readline';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { claudeCodeUsage } from './claude-usage.mjs';
+import { matchesSymbol, roundTrips, occParse } from './trades.mjs';
+import { validateModel, pickRunModel, modelRows } from './models.mjs';
+import { pickEngine, pickBrain, brainModel, brainCapMinutes, isWorkerTradeCommand, WORKER_PREAMBLE, DELEGATE_HOWTO, workerAccountRules, spendState, validateSpendCap } from './brain.mjs';
 
 const DASH = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(DASH, '..');
@@ -28,34 +32,75 @@ const MEMORY_PY = path.join(SKILLS_DIR, 'trading-memory', 'memory.py');
 const STUDY_MD = path.join(DASH, 'study.md');
 const RESEARCH_PY = path.join(SKILLS_DIR, 'trading-research', 'research.py');
 const MEMORY_DIR = process.env.TRADER_MEMORY_DIR ? path.resolve(process.env.TRADER_MEMORY_DIR) : path.join(TRADER_DIR, 'memory');
+// Hermes paper-trading agents. Each has its own paper account + lesson memory (passed to paper.py/memory.py via env)
+// and its own persona file. They share the single Hermes slot (one local model) and take turns.
+// type 'paper' = stocks/crypto via paper.py; type 'pm' = Polymarket paper bets via phil_pm.py (pmDir; its paperDir is an
+// empty folder so memory.py never pulls a stock account's trades into its lessons).
+// Test/dev overrides (env): TRADER_PHIL_PAPER_DIR, TRADER_PHIL_MEMORY_DIR, TRADER_PHIL_PM_DIR, TRADER_PHIL_PM_MEMORY_DIR.
+const envDir = (name, fallback) => (process.env[name] ? path.resolve(process.env[name]) : path.join(TRADER_DIR, fallback));
+const PHIL_PM_PY = path.join(SKILLS_DIR, 'phil-polymarket', 'phil_pm.py');
+const AGENTS = {
+  tradingbot: { id: 'tradingbot', name: 'TradingBot', kind: 'tradingbot', cfgKey: 'tradingbot', type: 'paper', paperDir: PAPER_DIR, memoryDir: MEMORY_DIR, persona: TRADINGBOT_MD },
+  phil: { id: 'phil', name: 'Phil', kind: 'phil', cfgKey: 'phil', type: 'paper',
+    paperDir: envDir('TRADER_PHIL_PAPER_DIR', 'paper-phil'), memoryDir: envDir('TRADER_PHIL_MEMORY_DIR', 'memory-phil'), persona: path.join(DASH, 'phil.md') },
+  philpm: { id: 'philpm', name: 'Phil · Polymarket', kind: 'phil-pm', cfgKey: 'philpm', type: 'pm',
+    pmDir: envDir('TRADER_PHIL_PM_DIR', 'phil-pm'), paperDir: envDir('TRADER_PHIL_PM_PAPER_DIR', 'paper-phil-pm-none'),
+    memoryDir: envDir('TRADER_PHIL_PM_MEMORY_DIR', 'memory-phil-pm'), persona: path.join(DASH, 'phil-pm.md') },
+};
+const AGENT_LIST = Object.values(AGENTS);
+const agentByKind = kind => AGENT_LIST.find(a => a.kind === kind) || null;
+/** Validates an agent id from a request (trust boundary). Missing → tradingbot. type: only accept agents of that type. */
+function agentId(v, type = null) {
+  if (v == null || v === '') return 'tradingbot';
+  if (typeof v !== 'string' || !Object.hasOwn(AGENTS, v)) throw bad(`unknown agent: ${String(v).slice(0, 40)}`);
+  if (type && AGENTS[v].type !== type) throw bad(`agent ${v} has no ${type} account here`);
+  return v;
+}
 const IS_WIN = process.platform === 'win32';
 const MAX_BODY = 64 * 1024;
 const FINAL = new Set(['done', 'error', 'stopped']);
 const NEVER_TRADES = new Set(['tradingbot-study', 'tradingbot-analysis']); // paper.py runs read-only for these
+// Phil agents must use dashboard/agents/** wrappers; the raw scripts would hit another agent's account
+const RE_WRONG_ACCOUNT = /\.claude[\\/]+skills[\\/]+(?:trader-paper[\\/]+paper|trading-memory[\\/]+memory|phil-polymarket[\\/]+phil_pm)\.py/i;
+const wrongAccountCall = (kind, inputText) => (kind === 'phil' || kind === 'phil-pm') && RE_WRONG_ACCOUNT.test(inputText);
 const LOOP_FAIL_LIMIT = 3; // identical failing tool calls before a Hermes run is stopped
 
 // ---------- config ----------
-const DEFAULT_TRADINGBOT = { enabled: false, model: 'tradingbot', provider: 'ollama', cycleMinutes: 15, cryptoCycleMinutes: 60, extendedCycleMinutes: 30, monitorSeconds: 60, escalationDailyLimit: 5, hermesBin: null, devToolsets: 'terminal,file,skills,web', cycleTimeoutMinutes: 12, devTimeoutMinutes: 45, studyEnabled: true, studyMinutes: 60, studyIdleGapMinutes: 25 };
-const DEFAULT_CONFIG = { port: 4747, maxConcurrent: 4, model: null, lean: true, mcpAllow: ['mcp__playwright'], disallow: ['mcp__alpaca'], tradingbot: DEFAULT_TRADINGBOT };
+const DEFAULT_TRADINGBOT = { enabled: false, model: 'tradingbot', fastModel: null, provider: 'ollama', cycleMinutes: 15, cryptoCycleMinutes: 60, extendedCycleMinutes: 30, monitorSeconds: 60, escalationDailyLimit: 5, hermesBin: null, devToolsets: 'terminal,file,skills,web', cycleTimeoutMinutes: 12, devTimeoutMinutes: 45, studyEnabled: true, studyMinutes: 60, studyIdleGapMinutes: 25, brain: 'hermes', claudeModel: 'sonnet', studyClaudeModel: 'haiku', claudeSpendCapUsd: 1000 };
+// Phil: model/provider/toolsets/timeouts inherit from tradingbot unless set in config.phil.
+const DEFAULT_PHIL = { enabled: true, cycleMinutes: 30, cryptoCycleMinutes: 60, extendedCycleMinutes: 30 };
+// Polymarket runs 24/7: one interval for every market mode.
+const DEFAULT_PHILPM = { enabled: true, cycleMinutes: 60, toolsets: 'terminal,skills,web' };
+const AGENT_DEFAULTS = { phil: DEFAULT_PHIL, philpm: DEFAULT_PHILPM };
+const DEFAULT_CONFIG = { port: 4747, maxConcurrent: 4, model: null, lean: true, mcpAllow: ['mcp__playwright'], disallow: ['mcp__alpaca'], tradingbot: DEFAULT_TRADINGBOT, ...AGENT_DEFAULTS };
+const freshAgentCfgs = () => Object.fromEntries(Object.entries(AGENT_DEFAULTS).map(([k, v]) => [k, { ...v }]));
 function writeConfig(cfg) {
   try { fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2) + '\n'); } catch (e) { console.error('write config', e.message); }
 }
 function loadConfig() {
   if (!fs.existsSync(CONFIG_PATH)) {
-    const cfg = { ...DEFAULT_CONFIG, tradingbot: { ...DEFAULT_TRADINGBOT } };
+    const cfg = { ...DEFAULT_CONFIG, tradingbot: { ...DEFAULT_TRADINGBOT }, ...freshAgentCfgs() };
     writeConfig(cfg);
     return cfg;
   }
   let raw;
   try { raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')); }
-  catch (e) { console.error('config.json unreadable, using defaults:', e.message); return { ...DEFAULT_CONFIG, tradingbot: { ...DEFAULT_TRADINGBOT } }; }
-  const tb = raw.tradingbot && typeof raw.tradingbot === 'object' && !Array.isArray(raw.tradingbot) ? raw.tradingbot : {};
-  const cfg = { ...DEFAULT_CONFIG, ...raw, tradingbot: { ...DEFAULT_TRADINGBOT, ...tb } };
+  catch (e) { console.error('config.json unreadable, using defaults:', e.message); return { ...DEFAULT_CONFIG, tradingbot: { ...DEFAULT_TRADINGBOT }, ...freshAgentCfgs() }; }
+  const obj = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+  const cfg = { ...DEFAULT_CONFIG, ...raw, tradingbot: { ...DEFAULT_TRADINGBOT, ...obj(raw.tradingbot) },
+    ...Object.fromEntries(Object.entries(AGENT_DEFAULTS).map(([k, v]) => [k, { ...v, ...obj(raw[k]) }])) };
   // persist newly added default keys (user values are kept)
   if (JSON.stringify(cfg) !== JSON.stringify(raw)) writeConfig(cfg);
   return cfg;
 }
 const config = loadConfig();
+/** Effective config of a trading agent (Phil inherits engine settings from tradingbot). */
+function agentCfg(id) {
+  const tb = { ...DEFAULT_TRADINGBOT, ...(config.tradingbot || {}) };
+  if (id === 'tradingbot') return tb;
+  const { model, fastModel, provider, toolsets, cycleTimeoutMinutes, monitorSeconds, escalationDailyLimit, brain, claudeModel, studyClaudeModel } = tb;
+  return { model, fastModel, provider, toolsets, cycleTimeoutMinutes, monitorSeconds, escalationDailyLimit, brain, claudeModel, studyClaudeModel, ...AGENT_DEFAULTS[id], ...(config[AGENTS[id].cfgKey] || {}) };
+}
 const PORT = Number(process.env.OTD_PORT) || Number(config.port) || 4747;
 const HOST = '127.0.0.1';
 const ALLOWED_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
@@ -129,8 +174,9 @@ function hermesVersion(bin) {
 }
 const PYTHON = process.env.OTD_PYTHON || config.python || 'python3';
 
+const OLLAMA_BASE = (process.env.OLLAMA_HOST ? (/^https?:/.test(process.env.OLLAMA_HOST) ? process.env.OLLAMA_HOST : 'http://' + process.env.OLLAMA_HOST) : 'http://127.0.0.1:11434').replace(/\/$/, '');
 async function ollamaStatus() {
-  const base = (process.env.OLLAMA_HOST ? (/^https?:/.test(process.env.OLLAMA_HOST) ? process.env.OLLAMA_HOST : 'http://' + process.env.OLLAMA_HOST) : 'http://127.0.0.1:11434').replace(/\/$/, '');
+  const base = OLLAMA_BASE;
   try {
     const r = await fetch(base + '/api/tags', { signal: AbortSignal.timeout(2500) });
     if (!r.ok) return { up: false, models: [] };
@@ -139,12 +185,69 @@ async function ollamaStatus() {
   } catch { return { up: false, models: [] }; }
 }
 
+// ---------- Ollama model load / unload / pin ----------
+// Pinned models are kept resident (keep_alive -1). Hermes requests reset Ollama's keep-alive to its default, so a keeper
+// re-pins every 60 s and right after each Hermes run ends.
+const MODELS_STATE_PATH = path.join(path.dirname(CONFIG_PATH), 'models-state.json');
+let pinnedModels = (() => { try { const j = JSON.parse(fs.readFileSync(MODELS_STATE_PATH, 'utf8')); return Array.isArray(j.pinned) ? j.pinned.filter(x => typeof x === 'string') : []; } catch { return []; } })();
+function savePinned() { try { fs.writeFileSync(MODELS_STATE_PATH, JSON.stringify({ pinned: pinnedModels }, null, 2)); } catch (e) { console.error('models-state write failed:', e.message); } }
+const tbCfg = () => ({ ...DEFAULT_TRADINGBOT, ...(config.tradingbot || {}) });
+async function ollamaJson(pathname, body, timeoutMs = 5000) {
+  const r = await fetch(OLLAMA_BASE + pathname, { method: body ? 'POST' : 'GET', headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs) });
+  if (!r.ok) throw new Error(`Ollama ${pathname} HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  return r.json();
+}
+async function modelsInfo() {
+  const tb = tbCfg();
+  let tags = [], ps = [], up = true;
+  try { [tags, ps] = await Promise.all([ollamaJson('/api/tags').then(j => j.models || []), ollamaJson('/api/ps').then(j => j.models || [])]); } catch { up = false; }
+  return { up, models: modelRows(tb, tags, ps, pinnedModels) };
+}
+let pinPinging = false;
+async function pinKeepAlive() {
+  if (pinPinging || !pinnedModels.length) return;
+  pinPinging = true;
+  try {
+    for (const model of pinnedModels.slice()) {
+      try { await ollamaJson('/api/generate', { model, prompt: '', stream: false, keep_alive: -1 }, 120000); }
+      catch (e) { console.error(`pin keep-alive failed for ${model}:`, e.message); }
+    }
+  } finally { pinPinging = false; }
+}
+async function loadModel(body) {
+  const name = validateModel(tbCfg(), body && body.model);
+  if (!name) throw bad('model must be the configured main or fast model');
+  try { await ollamaJson('/api/generate', { model: name, prompt: '', stream: false, keep_alive: -1 }, 300000); }
+  catch (e) { throw new HttpError(502, 'Could not load model: ' + e.message); }
+  if (!pinnedModels.includes(name)) { pinnedModels.push(name); savePinned(); }
+  broadcastGlobal({ type: 'models' });
+  return modelsInfo();
+}
+async function unloadModel(body) {
+  const name = validateModel(tbCfg(), body && body.model);
+  if (!name) throw bad('model must be the configured main or fast model');
+  const cur = hermesProcRunning() || hermesRunning();
+  if (cur && String(cur.run.model || tbCfg().model) === name) throw new HttpError(409, 'A Hermes run is using this model right now; unload after it finishes.');
+  pinnedModels = pinnedModels.filter(x => x !== name); savePinned();
+  try { await ollamaJson('/api/generate', { model: name, keep_alive: 0 }, 30000); }
+  catch (e) { throw new HttpError(502, 'Could not unload model: ' + e.message); }
+  broadcastGlobal({ type: 'models' });
+  return modelsInfo();
+}
+
 // ---------- paper.py ----------
-const paperAccountExists = () => fs.existsSync(path.join(PAPER_DIR, 'account.json'));
+const paperAccountExists = (agent = 'tradingbot') => AGENTS[agent].type === 'paper' && fs.existsSync(path.join(AGENTS[agent].paperDir, 'account.json'));
+const pmAccountExists = (agent = 'philpm') => AGENTS[agent].type === 'pm' && fs.existsSync(path.join(AGENTS[agent].pmDir, 'account.json'));
+const agentAccountExists = agent => (AGENTS[agent].type === 'pm' ? pmAccountExists(agent) : paperAccountExists(agent));
+/** Child-process env for an agent: its own paper account / Polymarket ledger and lesson memory. */
+const agentEnv = (agent = 'tradingbot') => {
+  const A = AGENTS[agent];
+  return { ...childEnv, TRADER_PAPER_DIR: A.paperDir, TRADER_MEMORY_DIR: A.memoryDir, ...(A.pmDir ? { TRADER_PHIL_PM_DIR: A.pmDir } : {}) };
+};
 /** Runs a stdlib Python tool with args (+ --json). Resolves {code, json, stdout, stderr, error}. Never rejects. */
-function runPy(script, args, timeoutMs = 60000) {
+function runPy(script, args, timeoutMs = 60000, env = childEnv) {
   return new Promise(resolve => {
-    execFile(PYTHON, [script, ...args, '--json'], { cwd: ROOT, env: childEnv, timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, out, errOut) => {
+    execFile(PYTHON, [script, ...args, '--json'], { cwd: ROOT, env, timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, out, errOut) => {
       const stdout = String(out || ''); const stderr = String(errOut || '');
       let json = null;
       try { json = JSON.parse(stdout); } catch {
@@ -157,14 +260,20 @@ function runPy(script, args, timeoutMs = 60000) {
   });
 }
 /** Runs paper.py with args (+ --json). */
-function runPaper(args, timeoutMs = 60000) {
+function runPaper(args, timeoutMs = 60000, agent = 'tradingbot') {
   if (!fs.existsSync(PAPER_PY)) return Promise.resolve({ code: null, json: null, stdout: '', stderr: '', error: 'paper.py not installed (.claude/skills/trader-paper/paper.py)' });
-  return runPy(PAPER_PY, args, timeoutMs);
+  return runPy(PAPER_PY, args, timeoutMs, agentEnv(agent));
 }
 /** Runs trading-memory/memory.py with args (+ --json). */
-function runMemory(args, timeoutMs = 30000) {
+function runMemory(args, timeoutMs = 30000, agent = 'tradingbot') {
   if (!fs.existsSync(MEMORY_PY)) return Promise.resolve({ code: null, json: null, stdout: '', stderr: '', error: 'memory.py not installed (.claude/skills/trading-memory/memory.py)' });
-  return runPy(MEMORY_PY, args, timeoutMs);
+  return runPy(MEMORY_PY, args, timeoutMs, agentEnv(agent));
+}
+
+/** Runs phil-polymarket/phil_pm.py with fixed args (+ --json) in a Polymarket agent's env. */
+function runPhilPm(args, timeoutMs = 60000, agent = 'philpm') {
+  if (!fs.existsSync(PHIL_PM_PY)) return Promise.resolve({ code: null, json: null, stdout: '', stderr: '', error: 'phil_pm.py not installed (.claude/skills/phil-polymarket/phil_pm.py)' });
+  return runPy(PHIL_PM_PY, args, timeoutMs, agentEnv(agent));
 }
 
 /** Runs trading-research/research.py with args (+ --json). */
@@ -272,7 +381,7 @@ function loadPersistedRuns() {
       const run = JSON.parse(fs.readFileSync(path.join(RUNS_DIR, f), 'utf8'));
       if (!run || !run.id) continue;
       // v2 backfill
-      if (!run.engine) run.engine = run.kind === 'tradingbot' ? 'hermes' : 'claude';
+      if (!run.engine) run.engine = agentByKind(run.kind) ? 'hermes' : 'claude';
       if (!run.source) run.source = 'user';
       if (run.tokens === undefined) run.tokens = null;
       let events = [];
@@ -322,7 +431,62 @@ function blockText(content) {
   return content == null ? '' : JSON.stringify(content);
 }
 
+// ---------- Claude spend cap ----------
+// Cumulative USD of every dashboard-launched Claude run (cost reported by the claude CLI result). Persisted; pauses new Claude runs at the cap.
+const SPEND_PATH = process.env.OTD_SPEND_PATH ? path.resolve(process.env.OTD_SPEND_PATH) : path.join(DASH, 'claude-spend.json');
+let spend = { totalUsd: 0, since: new Date().toISOString() };
+const spendCap = () => Number((config.tradingbot || {}).claudeSpendCapUsd ?? DEFAULT_TRADINGBOT.claudeSpendCapUsd);
+const spendNow = () => spendState(spend.totalUsd, spendCap());
+const spendSnapshot = () => ({ ...spendNow(), since: spend.since });
+function saveSpend() { try { fs.writeFileSync(SPEND_PATH, JSON.stringify(spend)); } catch (e) { console.error('save spend', e.message); } }
+function loadSpend() {
+  try {
+    const v = JSON.parse(fs.readFileSync(SPEND_PATH, 'utf8'));
+    if (v && Number.isFinite(Number(v.totalUsd))) { spend = { totalUsd: Number(v.totalUsd), since: typeof v.since === 'string' ? v.since : spend.since }; return; }
+  } catch {}
+  // first run: seed from the cost already recorded on persisted Claude runs
+  let total = 0, since = null;
+  for (const { run } of runs.values()) {
+    if (run.engine === 'hermes') continue;
+    total += typeof run.costUsd === 'number' ? run.costUsd : 0;
+    if (run.createdAt && (!since || run.createdAt < since)) since = run.createdAt;
+  }
+  spend = { totalUsd: total, since: since || spend.since };
+  saveSpend();
+}
+function addSpend(usd) {
+  if (!(usd > 0)) return;
+  const was = spendNow().paused;
+  spend.totalUsd += usd;
+  saveSpend();
+  broadcastGlobal({ type: 'spend', spend: spendSnapshot() });
+  if (spendNow().paused !== was) tradingbotChanged();
+}
+function assertClaudeSpend() {
+  const s = spendNow();
+  if (s.paused) throw new HttpError(402, s.message);
+}
+function resetSpend(body) {
+  if (!body || typeof body !== 'object' || body.confirm !== 'RESET') throw bad('send {"confirm":"RESET"} to reset the Claude spend counter');
+  spend = { totalUsd: 0, since: nowIso() };
+  saveSpend();
+  broadcastGlobal({ type: 'spend', spend: spendSnapshot() });
+  tradingbotChanged();
+  return spendSnapshot();
+}
+
 function buildArgs(st, resume) {
+  if (st.run.brain) {
+    // trading brain run: python/curl + read-only file tools; no edits, no MCP (mcp__alpaca stays disallowed)
+    const allowed = ['Bash(python3:*)', 'Bash(python:*)', 'Bash(curl:*)', 'Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch'];
+    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--allowedTools', ...allowed];
+    const disallow = config.disallow || [];
+    if (disallow.length) args.push('--disallowedTools', ...disallow);
+    if (config.lean !== false) args.push('--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', MCP_PATH);
+    args.push('--model', String(st.run.model || brainModel(config.tradingbot, st.run.kind)));
+    if (resume) args.push('--resume', resume);
+    return args;
+  }
   const allowed = ['Bash(python3:*)', 'Bash(python:*)', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Skill', ...(config.mcpAllow || [])];
   if (st.run.kind === 'orchestrate') allowed.push('Agent');
   const args = ['-p', '--output-format', 'stream-json', '--verbose',
@@ -339,8 +503,22 @@ function buildArgs(st, resume) {
   return args;
 }
 
-const runningCount = () => [...runs.values()].filter(s => s.proc && s.run.engine !== 'hermes').length;
-const hermesRunning = () => [...runs.values()].find(s => s.run.engine === 'hermes' && (s.proc || s.run.status === 'queued' || s.run.status === 'running')) || null;
+const runningCount = () => [...runs.values()].filter(s => s.proc && s.run.engine !== 'hermes' && !s.run.brain).length;
+const runActive = s => s.proc || s.run.status === 'queued' || s.run.status === 'running';
+/** The single "brain slot": any Hermes trading/study/review/dev/analysis run or any Claude brain run. Worker tasks do not count. */
+const hermesRunning = () => [...runs.values()].find(s => runActive(s) && ((s.run.engine === 'hermes' && s.run.kind !== 'hermes-task') || s.run.brain)) || null;
+/** A Hermes process is alive (the local model is in use — by a cycle or a worker task). */
+const hermesProcRunning = () => [...runs.values()].find(s => s.run.engine === 'hermes' && s.proc) || null;
+const runAgent = st => agentByKind(st.run.kind) || (st.run.agent && Object.hasOwn(AGENTS, st.run.agent) ? AGENTS[st.run.agent] : null);
+const taskQueue = []; // FIFO Hermes worker tasks waiting for the Hermes slot
+function drainTasks() {
+  while (taskQueue.length && !tbStarting && !hermesProcRunning()) {
+    const job = taskQueue.shift();
+    const st = runs.get(job.id);
+    if (!st || st.run.status !== 'queued') continue;
+    startProcess(st, job);
+  }
+}
 function pump() {
   while (queue.length && runningCount() < (Number(config.maxConcurrent) || 4)) {
     const job = queue.shift();
@@ -350,8 +528,9 @@ function pump() {
   }
 }
 function enqueue(st, prompt, resume) {
-  // Hermes (local) runs bypass the Claude concurrency queue; overlap is prevented by callers (409).
-  if (st.run.engine === 'hermes') return startProcess(st, { id: st.run.id, prompt, resume });
+  // Hermes (local) runs and Claude brain runs bypass the Claude concurrency queue; overlap is prevented by callers (409).
+  if (st.run.kind === 'hermes-task') { taskQueue.push({ id: st.run.id, prompt, resume }); return drainTasks(); }
+  if (st.run.engine === 'hermes' || st.run.brain) return startProcess(st, { id: st.run.id, prompt, resume });
   queue.push({ id: st.run.id, prompt, resume });
   pump();
 }
@@ -377,18 +556,33 @@ function hermesTokens(t) {
   return o;
 }
 
+/** Wall-clock cap (minutes) of a run: worker task = its own timeout, Claude brain run >= 25, dev run = devTimeout, else cycleTimeout. */
+function runCapMinutes(st) {
+  const ag = runAgent(st);
+  const tb = ag ? agentCfg(ag.id) : (config.tradingbot || DEFAULT_TRADINGBOT);
+  if (st.run.kind === 'hermes-task') return Math.min(10, Math.max(1, Number(st.run.timeoutMinutes) || 8));
+  if (st.run.brain) return brainCapMinutes(tb);
+  const raw = st.run.kind === 'hermes-dev' ? (tb.devTimeoutMinutes ?? DEFAULT_TRADINGBOT.devTimeoutMinutes) : (tb.cycleTimeoutMinutes ?? DEFAULT_TRADINGBOT.cycleTimeoutMinutes);
+  return Math.min(600, Math.max(1, Number(raw) || 12));
+}
 function hermesArgs(st, job) {
-  const tb = config.tradingbot || DEFAULT_TRADINGBOT;
+  const ag = runAgent(st);
+  const tb = ag ? agentCfg(ag.id) : (config.tradingbot || DEFAULT_TRADINGBOT);
   const args = ['chat'];
   if (job.resume) args.push('--resume', job.resume);
-  const toolsets = st.run.kind === 'hermes-dev' ? (tb.devToolsets || DEFAULT_TRADINGBOT.devToolsets) : st.run.kind === 'tradingbot-study' ? 'terminal,skills' : (tb.toolsets || 'terminal,skills,web');
+  let toolsets = st.run.kind === 'hermes-dev' ? (tb.devToolsets || DEFAULT_TRADINGBOT.devToolsets) : st.run.kind === 'tradingbot-study' ? 'terminal,skills' : st.run.kind === 'hermes-task' ? 'terminal,skills,web' : (tb.toolsets || 'terminal,skills,web');
+  // trading agents and study sessions get Hermes' persistent memory + past-session search (appended, so config overrides keep them)
+  if (ag || st.run.kind === 'tradingbot-study') toolsets = [...new Set([...String(toolsets).split(','), 'memory', 'session_search'].map(x => x.trim()).filter(Boolean))].join(',');
   args.push('-q', job.prompt, '--quiet', '--format', 'stream-json', '-t', String(toolsets), '--provider', String(st.run.provider || tb.provider), '-m', String(st.run.model || tb.model));
+  // The gateway keeps a turn running after this client is killed. It rejects --run-budget per run, so the
+  // wall-clock cap lives in Hermes config.yaml (agent.run_budget_seconds, set just under cycleTimeoutMinutes).
   return args;
 }
 
 function startProcess(st, job) {
   st.stopping = false; st.gotResult = false; st.resultError = false; st.plainText = []; st.textBuf = '';
   const isHermes = st.run.engine === 'hermes';
+  const tbRun = isHermes || !!st.run.brain;
   let cmd, args, shell = false;
   if (isHermes) {
     cmd = resolveHermes();
@@ -418,23 +612,24 @@ function startProcess(st, job) {
   try {
     // dev-mode Hermes works in its own git worktree (branch hermes/dev); everything else in the project root
     const cwd = st.run.kind === 'hermes-dev' ? DEV_WT : ROOT;
-    const env = NEVER_TRADES.has(st.run.kind) ? { ...childEnv, TRADER_PAPER_READONLY: '1' } : childEnv;
+    const ag = runAgent(st);
+    // worker tasks run on the asking agent's account but read-only (Hermes may never trade for a Claude brain)
+    const env = st.run.kind === 'hermes-task' ? { ...(ag ? agentEnv(ag.id) : childEnv), TRADER_PAPER_READONLY: '1' }
+      : NEVER_TRADES.has(st.run.kind) ? { ...childEnv, TRADER_PAPER_READONLY: '1' } : ag ? agentEnv(ag.id) : childEnv;
     proc = spawn(cmd, args, { cwd, env, shell, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   } catch (e) {
     emit(st, 'stderr', { text: 'spawn failed: ' + e.message });
     setStatus(st, 'error', { endedAt: nowIso() });
-    if (isHermes) tradingbotChanged();
+    if (tbRun) tradingbotChanged();
     return pump();
   }
   st.proc = proc;
   st.run.endedAt = null;
   st.timedOut = null;
   st.loopNote = null; st.failCounts = null; st.lastToolKey = null;
-  if (isHermes) {
+  if (tbRun) {
     // wall-clock cap: a local model can loop (e.g. re-running paper.py status) long after its work is done
-    const tb = config.tradingbot || DEFAULT_TRADINGBOT;
-    const raw = st.run.kind === 'hermes-dev' ? (tb.devTimeoutMinutes ?? DEFAULT_TRADINGBOT.devTimeoutMinutes) : (tb.cycleTimeoutMinutes ?? DEFAULT_TRADINGBOT.cycleTimeoutMinutes);
-    const mins = Math.min(600, Math.max(1, Number(raw) || 12));
+    const mins = runCapMinutes(st);
     st.timeoutTimer = setTimeout(() => {
       if (st.proc !== proc) return;
       st.timedOut = mins; st.stopping = true;
@@ -444,7 +639,7 @@ function startProcess(st, job) {
     st.timeoutTimer.unref?.();
   }
   setStatus(st, 'running');
-  if (isHermes) tradingbotChanged();
+  if (tbRun) tradingbotChanged();
   if (st.run.kind === 'skill' && !job.resume) detectSkill(st, st.run.skill);
 
   proc.stdin.on('error', () => {});
@@ -490,9 +685,11 @@ function startProcess(st, job) {
       if (!st.gotResult) emit(st, 'stderr', { text: `${isHermes ? 'hermes' : 'claude'} exited with code ${code} without a result` });
       setStatus(st, 'error', { endedAt });
     }
-    if (isHermes) tradingbotChanged();
+    if (tbRun) tradingbotChanged();
+    if (isHermes) pinKeepAlive();
     if (st.run.kind === 'hermes-dev') broadcastGlobal({ type: 'dev' });
     pump();
+    drainTasks();
   });
 }
 
@@ -531,6 +728,18 @@ function handleHermesMessage(st, msg) {
       emit(st, 'tool', { name, input: input == null ? { raw: trunc(JSON.stringify(msg), 2048) } : truncInput(input) });
       st.lastToolKey = name + ':' + (typeof input === 'string' ? input : JSON.stringify(input ?? ''));
       scanText(st, typeof input === 'string' ? input : JSON.stringify(input ?? ''), RE_PATH);
+      const inputText = typeof input === 'string' ? input : JSON.stringify(input ?? '');
+      if (st.proc && !st.stopping && st.run.kind === 'hermes-task' && isWorkerTradeCommand(inputText)) {
+        st.loopNote = 'worker guard: Hermes workers may not place or change trades';
+        st.stopping = true;
+        emit(st, 'stderr', { text: `worker guard: a worker task tried to run a trade command — stopping the run: ${trunc(st.lastToolKey, 300)}` });
+        killTree(st.proc);
+      } else if (st.proc && !st.stopping && wrongAccountCall(runAgent(st)?.kind || st.run.kind, inputText)) {
+        st.loopNote = 'wrong-account guard: direct call to a shared trading script';
+        st.stopping = true;
+        emit(st, 'stderr', { text: `wrong-account guard: ${st.run.kind} ran a shared script directly instead of its dashboard/agents wrapper — stopping the run: ${trunc(st.lastToolKey, 300)}` });
+        killTree(st.proc);
+      }
       break;
     }
     case 'tool_result': {
@@ -589,6 +798,12 @@ function handleMessage(st, msg) {
           emit(st, 'tool', { name: b.name, input: truncInput(b.input) });
           if (b.name === 'Skill') detectSkill(st, b.input?.skill ?? b.input?.command ?? b.input?.name);
           if (b.name === 'Bash') scanText(st, b.input?.command, RE_PATH);
+          if (st.run.brain && b.name === 'Bash' && st.proc && !st.stopping && wrongAccountCall(st.run.kind, String(b.input?.command ?? ''))) {
+            st.loopNote = 'wrong-account guard: direct call to a shared trading script';
+            st.stopping = true;
+            emit(st, 'stderr', { text: `wrong-account guard: ${st.run.kind} ran a shared script directly instead of its dashboard/agents wrapper — stopping the run: ${trunc(String(b.input?.command ?? ''), 300)}` });
+            killTree(st.proc);
+          }
         }
       }
       break;
@@ -610,6 +825,7 @@ function handleMessage(st, msg) {
       st.run.costUsd = typeof msg.total_cost_usd === 'number' ? (st.run.costUsd || 0) + msg.total_cost_usd : st.run.costUsd;
       st.run.durationMs = typeof msg.duration_ms === 'number' ? (st.run.durationMs || 0) + msg.duration_ms : st.run.durationMs;
       const tokens = claudeUsageTokens(msg.usage);
+      if (typeof msg.total_cost_usd === 'number') addSpend(msg.total_cost_usd);
       st.run.tokens = addTokens(st.run.tokens, tokens);
       emit(st, 'result', { text, costUsd: msg.total_cost_usd ?? null, durationMs: msg.duration_ms ?? null, sessionId: msg.session_id ?? st.run.sessionId, isError: !!msg.is_error, tokens });
       runChanged(st);
@@ -693,6 +909,7 @@ function registerRun(run) {
 
 async function createRun(body) {
   if (body && typeof body === 'object' && body.kind === 'tradingbot') return createTradingbotRun({ source: 'user', prompt: body.prompt });
+  if (body && typeof body === 'object' && agentByKind(body.kind) && body.kind !== 'tradingbot') return createTradingbotRun({ source: 'user', prompt: body.prompt, agent: agentByKind(body.kind).id });
   if (body && typeof body === 'object' && body.kind === 'hermes-dev') return createDevRun(body);
   if (body && typeof body === 'object' && body.kind === 'tradingbot-analysis') return createAnalysisRun(body);
   const c = composeRun(body);
@@ -703,6 +920,7 @@ async function createRun(body) {
     const used = escalationsToday();
     if (used >= limit) throw new HttpError(429, `TradingBot escalation daily limit reached (${used}/${limit} today, America/New_York). Try again tomorrow or raise tradingbot.escalationDailyLimit in dashboard/config.json.`);
   }
+  assertClaudeSpend();
   const run = { id: newId(), kind: c.kind, skill: c.skill, routine: c.routine, variation: c.variation, title: (source === 'tradingbot' ? 'TradingBot asks: ' : '') + c.title, prompt: c.prompt,
     engine: 'claude', source, status: 'queued', sessionId: null, createdAt: nowIso(), endedAt: null, costUsd: null, durationMs: null, tokens: null, activeSkills: [], result: null };
   const st = registerRun(run);
@@ -712,49 +930,128 @@ async function createRun(body) {
 }
 
 let tbStarting = false;
-/** Starts a Hermes TradingBot cycle. opts: {source, prompt?(test override), mode?} */
-async function createTradingbotRun({ source = 'user', prompt, mode } = {}) {
+const MEMORY_HOWTO = 'You have persistent memory across runs. Before deciding: check your memory notes and use session_search for past runs on the same symbols/setups/market conditions. After acting: if you learned something durable that links conditions to outcomes (e.g. "X setup in high-VIX opens stopped out 3/3"), save it with the memory tool — consolidate or replace older notes instead of appending duplicates; never store secrets, account numbers or prices that go stale. Trade lessons still go to memory.py add as before.';
+const SIM_HOWTO = 'Monte Carlo time budget: every sim.py trade call MUST use --time-budget SECONDS. Total simulation time per cycle is 300 s (5 minutes): decide how many candidates you will simulate (at most 5), give each --time-budget = 300 / that number (max 300), and run them one at a time. Decide only from the verdict computed on all the paths that ran (paths_run in the output); never re-run a SKIP hoping for a TAKE, and never exceed the 300 s total.';
+/** Starts a Hermes trading-agent cycle (TradingBot or Phil). opts: {source, prompt?(test override), mode?, agent?} */
+async function createTradingbotRun({ source = 'user', prompt, mode, agent = 'tradingbot' } = {}) {
+  const A = AGENTS[agentId(agent)];
   if (prompt != null && typeof prompt !== 'string') throw bad('prompt must be a string');
   if (tbStarting || hermesRunning()) throw new HttpError(409, busyMessage());
-  if (!resolveHermes()) throw new HttpError(503, 'Hermes is not installed (expected %LOCALAPPDATA%\\hermes\\bin\\hermes.exe, or set tradingbot.hermesBin in dashboard/config.json)');
   tbStarting = true;
   try {
     let text = typeof prompt === 'string' ? prompt.trim() : '';
     const override = !!text;
     if (!override) {
       let persona;
-      try { persona = fs.readFileSync(TRADINGBOT_MD, 'utf8'); }
-      catch { throw new HttpError(503, 'dashboard/tradingbot.md is missing — the TradingBot persona/procedure has not been written yet'); }
-      const [status, market, memory] = await Promise.all([runPaper(['status']), getMarket(true), memoryDigestText()]);
-      if (!mode) mode = marketMode(market);
+      try { persona = fs.readFileSync(A.persona, 'utf8'); }
+      catch { throw new HttpError(503, `dashboard/${path.basename(A.persona)} is missing — the ${A.name} persona/procedure has not been written yet`); }
       const mission = activeMission();
-      const ctx = {
-        now: nowIso(), now_vancouver: new Date().toLocaleString('en-CA', { timeZone: 'America/Vancouver', hour12: false }) + ' PT', dateNY: todayNY(), mode,
-        note: MODE_NOTE[mode] || '',
-        ...(mission ? { mission: { text: mission.text, expires: mission.expires } } : {}),
-        memory,
-        recent_paper_actions: readJsonlTail(path.join(PAPER_DIR, 'trades.jsonl'), 10),
-        status: status.json ?? { error: status.error || 'paper.py status failed', exists: paperAccountExists() },
-        market: market ?? { error: 'market status unavailable' },
-        escalations: { today: escalationsToday(), limit: Number(config.tradingbot?.escalationDailyLimit ?? 5) },
-      };
+      const nowVan = new Date().toLocaleString('en-CA', { timeZone: 'America/Vancouver', hour12: false }) + ' PT';
+      let ctx;
+      if (A.type === 'pm') {
+        // Polymarket: the ledger's status replaces paper.py status; markets never close, so there is no session/mode
+        const [status, memory] = await Promise.all([runPhilPm(['status'], 90000, A.id), memoryDigestText(A.id)]);
+        mode = null;
+        ctx = { now: nowIso(), now_vancouver: nowVan,
+          ...(mission ? { mission: { text: mission.text, expires: mission.expires } } : {}),
+          memory, memory_howto: MEMORY_HOWTO,
+          status: status.json ?? { error: status.error || 'phil_pm.py status failed', exists: pmAccountExists(A.id) } };
+      } else {
+        const [status, market, memory] = await Promise.all([runPaper(['status'], 60000, A.id), getMarket(true), memoryDigestText(A.id)]);
+        if (!mode) mode = marketMode(market);
+        ctx = {
+          now: nowIso(), now_vancouver: nowVan, dateNY: todayNY(), mode,
+          note: MODE_NOTE[mode] || '',
+          ...(mission ? { mission: { text: mission.text, expires: mission.expires } } : {}),
+          memory, memory_howto: MEMORY_HOWTO, sim_howto: SIM_HOWTO,
+          recent_paper_actions: readJsonlTail(path.join(A.paperDir, 'trades.jsonl'), 10),
+          status: status.json ?? { error: status.error || 'paper.py status failed', exists: paperAccountExists(A.id) },
+          market: market ?? { error: 'market status unavailable' },
+          escalations: { today: escalationsToday(), limit: Number(config.tradingbot?.escalationDailyLimit ?? 5) },
+        };
+        try {
+          const rdir = process.env.TRADER_RESEARCH_DIR ? path.resolve(process.env.TRADER_RESEARCH_DIR) : path.join(TRADER_DIR, 'research');
+          const rb = JSON.parse(fs.readFileSync(path.join(rdir, 'brief-latest.json'), 'utf8'));
+          if (rb && typeof rb.text === 'string' && rb.text.trim()) ctx.research_brief = { generated_utc: rb.generated_utc, text: rb.text.slice(0, 2000) };
+        } catch { /* no brief yet */ }
+        if (A.id !== 'tradingbot') ctx.agent = { id: A.id, name: A.name, account: path.relative(ROOT, A.paperDir).split(path.sep).join('/') };
+      }
       text = persona + '\n\nCycle context:\n' + JSON.stringify(ctx, null, 2);
     }
-    const tb = config.tradingbot || DEFAULT_TRADINGBOT;
+    const tb = agentCfg(A.id);
     const review = mode === 'review';
-    const run = { id: newId(), kind: 'tradingbot', skill: null, routine: null, variation: null, mode: mode || null, ...(review ? { reviewDate: todayNY() } : {}),
-      title: override ? 'TradingBot: ' + snippet(text, 50) : review ? `TradingBot daily review · ${todayNY()}` : `TradingBot cycle${mode ? ' · ' + mode : ''}`, prompt: text,
-      engine: 'hermes', source: source === 'scheduler' ? 'scheduler' : 'user', model: String(tb.model), provider: String(tb.provider),
-      status: 'queued', sessionId: null, createdAt: nowIso(), endedAt: null, costUsd: 0, durationMs: null, tokens: null, activeSkills: [], result: null };
+    // Claude brain (cycles, review) unless brain=hermes or this is a crypto-only cycle (Hermes alone)
+    const { engine, model: claudeMdl } = pickBrain(A.kind, tb, mode);
+    const claude = engine === 'claude';
+    if (claude) assertClaudeSpend();
+    else {
+      if (hermesProcRunning()) throw new HttpError(409, 'a Hermes worker task is running — try again shortly');
+      if (!resolveHermes()) throw new HttpError(503, HERMES_MISSING);
+    }
+    if (claude) text += '\n\n' + DELEGATE_HOWTO(A.id);
+    const run = { id: newId(), kind: A.kind, agent: A.id, skill: null, routine: null, variation: null, mode: mode || null, ...(review ? { reviewDate: todayNY() } : {}),
+      title: override ? `${A.name}: ` + snippet(text, 50) : review ? `${A.name} daily review · ${todayNY()}` : `${A.name} cycle${mode ? ' · ' + mode : ''}`, prompt: text,
+      engine, ...(claude ? { brain: true } : tb.brain === 'claude' ? { hermesOnly: true } : {}), source: source === 'scheduler' ? 'scheduler' : 'user',
+      model: claude ? claudeMdl : pickRunModel({ source, kind: 'cycle', agent: A.id, tb }), provider: claude ? 'claude' : String(tb.provider),
+      status: 'queued', sessionId: null, createdAt: nowIso(), endedAt: null, costUsd: claude ? null : 0, durationMs: null, tokens: null, activeSkills: [], result: null };
     const st = registerRun(run);
-    tbState.lastCycle = run.createdAt;
+    agentState(A.id).lastCycle = run.createdAt;
     enqueue(st, text, null);
     return run;
   } finally { tbStarting = false; }
 }
 
+const HERMES_MISSING = 'Hermes is not installed (expected %LOCALAPPDATA%\\hermes\\bin\\hermes.exe, or set tradingbot.hermesBin in dashboard/config.json)';
+
+// ---------- Hermes worker tasks (Claude brain delegates chores to the local model) ----------
+async function createHermesTask(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('body must be a JSON object');
+  const A = AGENTS[agentId(body.agent)];
+  if (typeof body.prompt !== 'string' || !body.prompt.trim() || body.prompt.length > 8000) throw bad('prompt must be a string of 1-8000 characters');
+  let mins = 8;
+  if (body.timeoutMinutes != null) {
+    const n = body.timeoutMinutes;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > 10) throw bad('timeoutMinutes must be an integer between 1 and 10');
+    mins = n;
+  }
+  if (!resolveHermes()) throw new HttpError(503, HERMES_MISSING);
+  const tb = agentCfg(A.id);
+  const parent = [...runs.values()].filter(s => s.run.brain && runActive(s)).sort((a, b) => (a.run.agent === A.id ? 0 : 1) - (b.run.agent === A.id ? 0 : 1))[0];
+  const rules = workerAccountRules(A.id);
+  const text = `${WORKER_PREAMBLE(A.name)}\n\n${rules ? rules + '\n\n' : ''}Task:\n${body.prompt.trim()}`;
+  const run = { id: newId(), kind: 'hermes-task', agent: A.id, parentId: parent ? parent.run.id : null, timeoutMinutes: mins, skill: null, routine: null, variation: null,
+    title: 'Worker: ' + snippet(body.prompt, 50), prompt: text, engine: 'hermes', source: 'claude', model: String(tb.fastModel || tb.model), provider: String(tb.provider),
+    status: 'queued', sessionId: null, createdAt: nowIso(), endedAt: null, costUsd: 0, durationMs: null, tokens: null, activeSkills: [], result: null };
+  const st = registerRun(run);
+  enqueue(st, text, null);
+  return { id: run.id };
+}
+/** Final reply of a run for pollers: {status, text}. */
+function runResult(st) {
+  let text = typeof st.run.result === 'string' ? st.run.result : null;
+  if (text == null) {
+    const parts = st.events.filter(e => e.type === 'text' && typeof e.text === 'string').map(e => e.text);
+    text = parts.length ? parts.join('\n') : null;
+  }
+  if (text == null && st.run.status === 'error') text = st.events.filter(e => e.type === 'stderr').map(e => e.text).slice(-3).join('\n') || null;
+  return { status: st.run.status, text: text ?? '', ...(st.run.note ? { note: st.run.note } : {}) };
+}
+/** Brain runs (Claude, plus crypto-only Hermes-only cycles while brain=claude), newest first. */
+function brainRuns() {
+  const kids = new Map();
+  for (const { run } of runs.values()) if (run.kind === 'hermes-task' && run.parentId) kids.set(run.parentId, (kids.get(run.parentId) || 0) + 1);
+  return [...runs.values()].map(s => s.run).filter(r => r.brain || r.hermesOnly)
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0)).slice(0, 50)
+    .map(r => ({ id: r.id, kind: r.kind, agent: r.agent || null, mode: r.mode || null, title: r.title, status: r.status, engine: r.engine, model: r.model || null,
+      hermesOnly: !!r.hermesOnly, createdAt: r.createdAt, endedAt: r.endedAt, durationMs: r.durationMs ?? null, costUsd: typeof r.costUsd === 'number' ? r.costUsd : null,
+      tokens: r.tokens || null, workers: kids.get(r.id) || 0, note: r.note || null }));
+}
+
 function busyMessage() {
   const cur = hermesRunning();
+  if (!cur && hermesProcRunning()) return 'a Hermes worker task is running — try again shortly';
+  const ag = cur && agentByKind(cur.run.kind);
+  if (ag && ag.id !== 'tradingbot') return `a ${ag.name} cycle is running — one agent runs at a time`;
   if (cur && cur.run.kind === 'hermes-dev') return 'a TradingBot dev run is active — wait for it to finish';
   if (cur && cur.run.kind === 'tradingbot-analysis') return `a TradingBot analysis run (${cur.run.symbol}) is active — wait for it to finish`;
   if (cur && cur.run.kind === 'tradingbot-study') return 'a TradingBot study session is active — it ends within 12 minutes';
@@ -763,9 +1060,9 @@ function busyMessage() {
 
 // ---------- memory (trading-memory skill) ----------
 const NO_MEMORY = '(no memory yet)';
-async function memoryDigestText() {
+async function memoryDigestText(agent = 'tradingbot') {
   if (!fs.existsSync(MEMORY_PY)) return NO_MEMORY;
-  const r = await runMemory(['digest']);
+  const r = await runMemory(['digest'], 30000, agent);
   const text = r.json && typeof r.json.text === 'string' ? r.json.text.trim() : '';
   if (!text && r.code !== 0) console.error('memory digest:', r.error || r.stderr.trim());
   return text || NO_MEMORY;
@@ -871,8 +1168,8 @@ const MAIN_BRANCH = 'main';
 const DEV_PREAMBLE = 'You are TradingBot in developer mode. Follow AGENTS.md exactly. Use graphify query first. Commit to hermes/dev with tests passing. Never touch main.';
 const DEV_LASTTEST_PATH = path.join(RUNS_DIR, 'dev-lasttest.json');
 const DIFF_CAP = 400 * 1024;
-const PROTECTED_PREFIXES = ['.claude/skills/trader-paper/'];
-const PROTECTED_FILES = new Set(['dashboard/tradingbot.md', 'dashboard/master-brain.md']);
+const PROTECTED_PREFIXES = ['.claude/skills/trader-paper/', '.claude/skills/phil-polymarket/'];
+const PROTECTED_FILES = new Set(['dashboard/tradingbot.md', 'dashboard/master-brain.md', 'dashboard/phil-pm.md']);
 const GUARD_FILE = 'dashboard/server.mjs';
 const GUARD_RE = /ALLOWED_ORIGINS|ALLOWED_HOSTS|disallow/i; // also matches --disallowedTools
 const gitEnv = { ...childEnv, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' };
@@ -1109,10 +1406,11 @@ function replyRun(st, body) {
   if (!message) throw bad('message is required');
   if (st.run.status === 'running' || st.run.status === 'queued') throw new HttpError(409, 'run is still active');
   if (!st.run.sessionId) throw bad('run has no session to resume');
-  if (st.run.engine === 'hermes') {
+  if (st.run.engine === 'hermes' || st.run.brain) {
     if (tbStarting || hermesRunning()) throw new HttpError(409, busyMessage());
-    if (!resolveHermes()) throw new HttpError(503, 'Hermes is not installed');
+    if (st.run.engine === 'hermes' && !resolveHermes()) throw new HttpError(503, 'Hermes is not installed');
   }
+  if (st.run.engine !== 'hermes') assertClaudeSpend();
   emit(st, 'user', { text: message });
   st.run.endedAt = null;
   setStatus(st, 'queued');
@@ -1124,6 +1422,8 @@ function stopRun(st) {
   if (st.run.status === 'queued') {
     const i = queue.findIndex(j => j.id === st.run.id);
     if (i >= 0) queue.splice(i, 1);
+    const ti = taskQueue.findIndex(j => j.id === st.run.id);
+    if (ti >= 0) taskQueue.splice(ti, 1);
     setStatus(st, 'stopped', { endedAt: nowIso() });
   } else if (st.run.status === 'running' && st.proc) {
     st.stopping = true;
@@ -1174,49 +1474,98 @@ function downsample(arr, max) {
   for (let i = 0; i < max; i++) out.push(arr[Math.round(i * step)]);
   return out;
 }
-async function paperSnapshot() {
+async function paperSnapshot(agent = 'tradingbot') {
   if (!fs.existsSync(PAPER_PY)) return { exists: false, error: 'paper.py not installed (.claude/skills/trader-paper/paper.py)' };
-  if (!paperAccountExists()) return { exists: false, market: await getMarket() };
-  const [status, market] = await Promise.all([runPaper(['status']), getMarket()]);
+  if (!paperAccountExists(agent)) return { exists: false, agent, market: await getMarket() };
+  const dir = AGENTS[agent].paperDir;
+  const [status, market] = await Promise.all([runPaper(['status'], 60000, agent), getMarket()]);
   return {
-    exists: true,
+    exists: true, agent,
     status: status.json ?? null,
     ...(status.json ? {} : { statusError: status.error || 'paper.py status failed' }),
-    trades: readJsonl(path.join(PAPER_DIR, 'trades.jsonl')).slice(-200),
-    equity: downsample(readJsonl(path.join(PAPER_DIR, 'equity.jsonl')), 1000),
+    trades: readJsonl(path.join(dir, 'trades.jsonl')).slice(-200),
+    equity: downsample(readJsonl(path.join(dir, 'equity.jsonl')), 1000),
     market,
   };
 }
-async function paperInit(body) {
+/** 0DTE desk: its own $200 paper account (trader/paper-0dte) via the pinning wrapper, plus the daily rank + trigger log. Read-only. */
+const ZERODTE_WRAPPER = path.join(DASH, 'agents', 'zerodte', 'paper.py');
+const ZERODTE_DIR = path.join(TRADER_DIR, 'zerodte');
+const ZERODTE_BUDGET = 200;
+const nyDay = d => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+async function zerodteSnapshot() {
+  const [st, tr] = await Promise.all([
+    runPy(ZERODTE_WRAPPER, ['status'], 60000),
+    runPy(ZERODTE_WRAPPER, ['trades', '--limit', '30'], 60000),
+  ]);
+  const account = st.json && st.json.account ? st.json : { exists: false, ...(st.error ? { error: st.error } : {}) };
+  const trades = Array.isArray(tr.json?.trades) ? tr.json.trades : [];
+  // today's 0DTE premium bought: option buys whose OCC expiry == the NY date of the fill == today (NY)
+  const today = todayNY();
+  let spentToday = 0;
+  for (const r of readJsonl(path.join(TRADER_DIR, 'paper-0dte', 'trades.jsonl'))) {
+    if (r.side !== 'buy' || r.type !== 'option') continue;
+    const m = /(\d{2})(\d{2})(\d{2})[CP]\d{8}$/.exec(String(r.symbol || ''));
+    if (!m || `20${m[1]}-${m[2]}-${m[3]}` !== today) continue;
+    const t = new Date(r.t);
+    if (isNaN(t) || nyDay(t) !== today) continue;
+    spentToday += (+r.qty || 0) * (+r.price || 0) * 100;
+  }
+  let rank = null;
+  try {
+    const files = fs.readdirSync(ZERODTE_DIR).filter(f => /-rank\.json$/.test(f)).sort();
+    if (files.length) {
+      const j = JSON.parse(fs.readFileSync(path.join(ZERODTE_DIR, files[files.length - 1]), 'utf8'));
+      const pick = ['symbol', 'verdict', 'ev_r', 'p_target_first', 'cost', 'trend_align', 'stop', 'target'];
+      rank = {
+        file: files[files.length - 1], date: j.date ?? null, generated_utc: j.generated_utc ?? null, note: j.note ?? null, vix: j.vix ?? null,
+        take: Array.isArray(j.take) ? j.take : [], sim_budget: j.sim_budget ?? null,
+        candidates: (Array.isArray(j.candidates) ? j.candidates : []).slice(0, 8).map(c => Object.fromEntries(pick.map(k => [k, c[k] ?? null]))),
+      };
+    }
+  } catch {}
+  let log = [];
+  try { log = fs.readFileSync(path.join(ZERODTE_DIR, 'trigger.log'), 'utf8').split(/\r?\n/).filter(l => l.trim()).slice(-25); } catch {}
+  return { account, trades, spentToday: Math.round(spentToday * 100) / 100, budget: ZERODTE_BUDGET, rank, log };
+}
+/** Paper events: TradingBot keeps the original {type:'paper'}; other agents use {type:'agent', agent, what:'paper'}. */
+function broadcastPaper(agent, extra = {}) {
+  broadcastGlobal(agent === 'tradingbot' ? { type: 'paper', ...extra } : { type: 'agent', agent, what: 'paper', ...extra });
+}
+async function paperInit(body, agent = 'tradingbot') {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('body must be a JSON object');
   if (!fs.existsSync(PAPER_PY)) throw new HttpError(503, 'paper.py not installed (.claude/skills/trader-paper/paper.py)');
   const balance = body.balance == null || body.balance === '' ? 500 : Number(body.balance);
   if (!Number.isFinite(balance) || balance < 1 || balance > 10_000_000) throw bad('balance must be a number between 1 and 10,000,000');
-  const exists = paperAccountExists();
+  const exists = paperAccountExists(agent);
   if (exists && body.confirm !== 'RESET') throw new HttpError(409, 'an account already exists — send confirm:"RESET" to archive it and start over');
-  const r = await runPaper(['init', '--balance', String(balance), ...(exists ? ['--force'] : [])]);
+  const r = await runPaper(['init', '--balance', String(balance), ...(exists ? ['--force'] : [])], 60000, agent);
   if (r.code !== 0) throw new HttpError(r.code === 2 ? 400 : 500, (r.json && (r.json.error || r.json.message)) || r.error || 'paper.py init failed');
-  broadcastGlobal({ type: 'paper' });
-  return { ok: true, reset: exists, result: r.json };
+  broadcastPaper(agent);
+  return { ok: true, agent, reset: exists, result: r.json };
 }
 
-// ---------- monitor loop (no LLM) ----------
+// ---------- monitor loop (no LLM): fills stops/targets for every agent's account ----------
 let monBusy = false;
 async function monitorTick() {
-  if (monBusy || !paperAccountExists() || !fs.existsSync(PAPER_PY)) return;
+  if (monBusy || !fs.existsSync(PAPER_PY)) return;
   monBusy = true;
   try {
-    const r = await runPaper(['monitor'], 120000);
-    const actions = Array.isArray(r.json?.actions) ? r.json.actions : [];
-    const errors = Array.isArray(r.json?.errors) ? r.json.errors : [];
-    const failed = r.code !== 0;
-    if (actions.length || errors.length || failed) {
-      const line = JSON.stringify({ t: nowIso(), code: r.code, actions, ...(errors.length ? { errors } : {}), ...(failed ? { error: r.error || r.json?.error || trunc(r.stderr.trim(), 2000) } : {}) });
-      try { fs.appendFileSync(path.join(PAPER_DIR, 'monitor.log'), line + '\n'); } catch (e) { console.error('monitor.log', e.message); }
+    for (const A of AGENT_LIST) {
+      if (A.type !== 'paper' || !paperAccountExists(A.id)) continue;
+      try {
+        const r = await runPaper(['monitor'], 120000, A.id);
+        const actions = Array.isArray(r.json?.actions) ? r.json.actions : [];
+        const errors = Array.isArray(r.json?.errors) ? r.json.errors : [];
+        const failed = r.code !== 0;
+        if (actions.length || errors.length || failed) {
+          const line = JSON.stringify({ t: nowIso(), code: r.code, actions, ...(errors.length ? { errors } : {}), ...(failed ? { error: r.error || r.json?.error || trunc(r.stderr.trim(), 2000) } : {}) });
+          try { fs.appendFileSync(path.join(A.paperDir, 'monitor.log'), line + '\n'); } catch (e) { console.error('monitor.log', e.message); }
+        }
+        if (actions.length) broadcastPaper(A.id, { actions });
+      } catch (e) { console.error(`monitor (${A.id})`, e.message); }
     }
-    if (actions.length) broadcastGlobal({ type: 'paper', actions });
-  } catch (e) { console.error('monitor', e.message); }
-  finally { monBusy = false; }
+  } finally { monBusy = false; }
 }
 let monTimer = null;
 function scheduleMonitor() {
@@ -1224,22 +1573,65 @@ function scheduleMonitor() {
   monTimer = setTimeout(async () => { await monitorTick(); scheduleMonitor(); }, secs * 1000);
 }
 
+// ---------- Polymarket agents (phil_pm.py): snapshot, init, settle loop (no LLM) ----------
+async function pmSnapshot(agent = 'philpm') {
+  if (!fs.existsSync(PHIL_PM_PY)) return { exists: false, agent, error: 'phil_pm.py not installed (.claude/skills/phil-polymarket/phil_pm.py)' };
+  if (!pmAccountExists(agent)) return { exists: false, agent };
+  const [status, bets] = await Promise.all([runPhilPm(['status'], 90000, agent), runPhilPm(['bets', '--limit', '50', '--status', 'all'], 30000, agent)]);
+  return { exists: true, agent, status: status.json ?? null, bets: bets.json?.bets ?? [],
+    ...(status.json && bets.json ? {} : { error: status.error || bets.error || 'phil_pm.py failed' }) };
+}
+async function pmInit(body, agent = 'philpm') {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('body must be a JSON object');
+  if (!fs.existsSync(PHIL_PM_PY)) throw new HttpError(503, 'phil_pm.py not installed (.claude/skills/phil-polymarket/phil_pm.py)');
+  if (pmAccountExists(agent)) throw new HttpError(409, 'a Polymarket bankroll already exists');
+  const r = await runPhilPm(['init', '--balance', '500'], 30000, agent); // fixed args only: nothing from the request reaches the CLI
+  if (r.code !== 0) throw new HttpError(r.code === 2 ? 400 : 500, (r.json && (r.json.error || r.json.rejected || r.json.message)) || r.error || 'phil_pm.py init failed');
+  broadcastPaper(agent);
+  return { ok: true, agent, result: r.json };
+}
+let settleBusy = false;
+async function settleTick() {
+  if (settleBusy || !fs.existsSync(PHIL_PM_PY)) return;
+  settleBusy = true;
+  try {
+    for (const A of AGENT_LIST) {
+      if (A.type !== 'pm' || !pmAccountExists(A.id)) continue;
+      const r = await runPhilPm(['settle'], 120000, A.id);
+      const settled = Array.isArray(r.json?.settled) ? r.json.settled : [];
+      if (settled.length || r.code !== 0) {
+        const line = JSON.stringify({ t: nowIso(), code: r.code, settled: settled.map(b => ({ id: b.id, status: b.status, pnl_usd: b.pnl_usd })), ...(r.code !== 0 ? { error: r.error || r.json?.error || trunc(r.stderr.trim(), 2000) } : {}) });
+        try { fs.appendFileSync(path.join(A.pmDir, 'settle.log'), line + '\n'); } catch (e) { console.error('settle.log', e.message); }
+      }
+      if (settled.length) broadcastPaper(A.id, { settled: settled.length });
+    }
+  } catch (e) { console.error('settle', e.message); }
+  finally { settleBusy = false; }
+}
+let settleTimer = null;
+
 // ---------- tradingbot state + scheduler ----------
 const tbState = { lastCycle: null, nextCycle: null, mode: null, note: null };
-function lastTradingbotRun() {
+const agentStates = { tradingbot: tbState };
+function agentState(id) { return agentStates[id] || (agentStates[id] = { lastCycle: null, nextCycle: null, mode: null, note: null }); }
+function lastTradingbotRun(agent = 'tradingbot') {
+  const kind = AGENTS[agent].kind;
   let best = null;
-  for (const { run } of runs.values()) if (run.kind === 'tradingbot' && (!best || run.createdAt > best.createdAt)) best = run;
+  for (const { run } of runs.values()) if (run.kind === kind && (!best || run.createdAt > best.createdAt)) best = run;
   return best;
 }
-function tradingbotSnapshot() {
-  const tb = config.tradingbot || DEFAULT_TRADINGBOT;
+function tradingbotSnapshot(agent = 'tradingbot') {
+  const tb = agentCfg(agent), S = agentState(agent);
   const cur = hermesRunning();
-  const last = lastTradingbotRun();
-  return { enabled: !!tb.enabled, model: tb.model, provider: tb.provider, cycleMinutes: tb.cycleMinutes, cryptoCycleMinutes: tb.cryptoCycleMinutes,
-    monitorSeconds: tb.monitorSeconds, running: !!cur || tbStarting, runId: cur ? cur.run.id : null, runKind: cur ? cur.run.kind : null, scheduledAt: scheduledList(),
-    lastCycle: last ? last.createdAt : tbState.lastCycle, lastCycleRunId: last ? last.id : null, lastCycleStatus: last ? last.status : null,
-    nextCycle: tb.enabled ? tbState.nextCycle : null, mode: tbState.mode, note: tbState.note,
-    escalationsToday: escalationsToday(), escalationDailyLimit: Number(tb.escalationDailyLimit), study: studySnapshot() };
+  const last = lastTradingbotRun(agent);
+  return { agent, name: AGENTS[agent].name, enabled: !!tb.enabled, model: tb.model, provider: tb.provider,
+    brain: tb.brain === 'claude' ? 'claude' : 'hermes', claudeModel: String(tb.claudeModel || 'sonnet'), studyClaudeModel: String(tb.studyClaudeModel || 'haiku'), workerModel: String(tb.fastModel || tb.model), spend: spendSnapshot(), cycleMinutes: tb.cycleMinutes, cryptoCycleMinutes: tb.cryptoCycleMinutes,
+    monitorSeconds: tb.monitorSeconds, running: !!cur || tbStarting, runId: cur ? cur.run.id : null, runKind: cur ? cur.run.kind : null,
+    ...(agent === 'tradingbot' ? { scheduledAt: scheduledList() } : { accountExists: agentAccountExists(agent) }),
+    lastCycle: last ? last.createdAt : S.lastCycle, lastCycleRunId: last ? last.id : null, lastCycleStatus: last ? last.status : null,
+    nextCycle: tb.enabled ? S.nextCycle : null, mode: S.mode, note: S.note,
+    escalationsToday: escalationsToday(), escalationDailyLimit: Number(tb.escalationDailyLimit),
+    ...(agent === 'tradingbot' ? { study: studySnapshot() } : {}) };
 }
 // ---- study sessions: hourly research while the desk is idle (never trades) ----
 function lastStudyRun() {
@@ -1249,7 +1641,7 @@ function lastStudyRun() {
 }
 function studyEveryMs() {
   const tb = config.tradingbot || DEFAULT_TRADINGBOT;
-  return Math.min(1440, Math.max(30, Number(tb.studyMinutes ?? DEFAULT_TRADINGBOT.studyMinutes) || 60)) * 60_000;
+  return Math.min(2880, Math.max(30, Number(tb.studyMinutes ?? DEFAULT_TRADINGBOT.studyMinutes) || 60)) * 60_000;
 }
 function studySnapshot() {
   const tb = config.tradingbot || DEFAULT_TRADINGBOT;
@@ -1263,19 +1655,26 @@ function studySnapshot() {
 async function maybeStudy(msUntilTrading) {
   const tb = config.tradingbot || DEFAULT_TRADINGBOT;
   if (!(tb.studyEnabled ?? DEFAULT_TRADINGBOT.studyEnabled) || hermesRunning() || tbStarting) return false;
+  const studyClaude = pickEngine('tradingbot-study', tb) === 'claude';
+  if (studyClaude && spendNow().paused) { tbState.studyNote = 'study skipped: ' + spendNow().message; return false; }
   const last = lastStudyRun();
   if (last && Date.now() < Date.parse(last.createdAt) + studyEveryMs()) return false;
   const gap = Math.max(15, Number(tb.studyIdleGapMinutes ?? DEFAULT_TRADINGBOT.studyIdleGapMinutes) || 25) * 60_000;
   if (msUntilTrading < gap) return false;
   if (scheduledList().some(x => { const t = Date.parse(x); return t > Date.now() && t - Date.now() < gap; })) return false;
-  if (!resolveHermes() || !fs.existsSync(RESEARCH_PY) || !fs.existsSync(STUDY_MD)) return false;
+  if ((!studyClaude && !resolveHermes()) || !fs.existsSync(RESEARCH_PY) || !fs.existsSync(STUDY_MD)) return false;
   try { await createStudyRun({ source: 'scheduler' }); tbState.studyNote = null; }
   catch (e) { tbState.studyNote = 'study skipped: ' + e.message; }
   return true;
 }
 async function createStudyRun({ source = 'user' } = {}) {
   if (tbStarting || hermesRunning()) throw new HttpError(409, busyMessage());
-  if (!resolveHermes()) throw new HttpError(503, 'Hermes is not installed (expected %LOCALAPPDATA%\\hermes\\bin\\hermes.exe, or set tradingbot.hermesBin in dashboard/config.json)');
+  const claude = pickEngine('tradingbot-study', config.tradingbot || DEFAULT_TRADINGBOT) === 'claude';
+  if (claude) assertClaudeSpend();
+  else {
+    if (hermesProcRunning()) throw new HttpError(409, 'a Hermes worker task is running — try again shortly');
+    if (!resolveHermes()) throw new HttpError(503, HERMES_MISSING);
+  }
   if (!fs.existsSync(RESEARCH_PY)) throw new HttpError(503, 'trading-research skill missing (.claude/skills/trading-research/research.py)');
   let persona;
   try { persona = fs.readFileSync(STUDY_MD, 'utf8'); } catch { throw new HttpError(503, 'dashboard/study.md is missing'); }
@@ -1286,11 +1685,12 @@ async function createStudyRun({ source = 'user' } = {}) {
       ? { total_notes: d.json.total_notes, desks: Object.fromEntries(Object.entries(d.json.desks).map(([k, v]) => [k, { notes: v.notes, latest: (v.latest || []).map(n => ({ id: n.id, topic: n.topic, text: snippet(n.text, 160) })) }])) }
       : { error: d.error || 'research digest unavailable' };
     const ctx = { now: nowIso(), now_vancouver: new Date().toLocaleString('en-CA', { timeZone: 'America/Vancouver', hour12: false }) + ' PT', research };
-    const text = persona + '\n\nSession context:\n' + JSON.stringify(ctx, null, 2);
     const tb2 = config.tradingbot || DEFAULT_TRADINGBOT;
+    const text = persona + '\n\nSession context:\n' + JSON.stringify(ctx, null, 2) + (claude ? '\n\n' + DELEGATE_HOWTO('tradingbot') : '');
     const run = { id: newId(), kind: 'tradingbot-study', skill: null, routine: null, variation: null, title: 'TradingBot study session', prompt: text,
-      engine: 'hermes', source: source === 'scheduler' ? 'scheduler' : 'user', model: String(tb2.model), provider: String(tb2.provider),
-      status: 'queued', sessionId: null, createdAt: nowIso(), endedAt: null, costUsd: 0, durationMs: null, tokens: null, activeSkills: [], result: null };
+      engine: claude ? 'claude' : 'hermes', ...(claude ? { brain: true } : {}), source: source === 'scheduler' ? 'scheduler' : 'user',
+      model: claude ? brainModel(tb2, 'tradingbot-study') : String(tb2.model), provider: claude ? 'claude' : String(tb2.provider),
+      status: 'queued', sessionId: null, createdAt: nowIso(), endedAt: null, costUsd: claude ? null : 0, durationMs: null, tokens: null, activeSkills: [], result: null };
     const st = registerRun(run);
     enqueue(st, text, null);
     return run;
@@ -1302,13 +1702,16 @@ async function researchSnapshot() {
   return { installed: true, digest: digest.json ?? null, notes: notes.json?.notes ?? [], study: studySnapshot(),
     ...(digest.json && notes.json ? {} : { error: digest.error || notes.error || 'research.py failed' }) };
 }
-let lastTbBroadcast = '';
+const lastTbBroadcast = {};
+/** Broadcasts every agent's state (Hermes is shared, so one agent's run changes the others' "running"). */
 function tradingbotChanged(force = true) {
-  const state = tradingbotSnapshot();
-  const s = JSON.stringify(state);
-  if (!force && s === lastTbBroadcast) return;
-  lastTbBroadcast = s;
-  broadcastGlobal({ type: 'tradingbot', state });
+  for (const A of AGENT_LIST) {
+    const state = tradingbotSnapshot(A.id);
+    const s = JSON.stringify(state);
+    if (!force && s === lastTbBroadcast[A.id]) continue;
+    lastTbBroadcast[A.id] = s;
+    broadcastGlobal(A.id === 'tradingbot' ? { type: 'tradingbot', state } : { type: 'agent', agent: A.id, what: 'state', state });
+  }
 }
 // ---- daily review: once per US market day, after the close (internal logic in America/New_York) ----
 const calCache = new Map();
@@ -1335,10 +1738,10 @@ function fmtPT(iso) {
   if (!Number.isFinite(t)) return String(iso);
   return new Intl.DateTimeFormat('en-US', { timeZone: 'America/Vancouver', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(t)) + ' PT';
 }
-const reviewRunFor = date => [...runs.values()].some(({ run }) => run.kind === 'tradingbot' && run.mode === 'review' && run.reviewDate === date);
-async function reviewDue(market) {
+const reviewRunFor = (date, kind = 'tradingbot') => [...runs.values()].some(({ run }) => run.kind === kind && run.mode === 'review' && run.reviewDate === date);
+async function reviewDue(market, agent = 'tradingbot') {
   const date = todayNY();
-  if (reviewRunFor(date)) return false;
+  if (reviewRunFor(date, AGENTS[agent].kind)) return false;
   if (!market || market.session === 'regular' || market.session === 'pre') return false;
   const nc = market.next_close ? Date.parse(market.next_close) : NaN;
   if (Number.isFinite(nc) && nc > Date.now() && nyDate(nc) === date) return false; // today's close is still ahead
@@ -1350,36 +1753,52 @@ async function reviewDue(market) {
 
 let schedBusy = false;
 async function schedulerTick() {
-  const tb = config.tradingbot || DEFAULT_TRADINGBOT;
   if (schedBusy) return;
   schedBusy = true;
   try {
+    drainTasks();
     // one-shot cycles the human scheduled run even when the regular schedule is off
     const due = scheduledList().filter(x => Date.parse(x) <= Date.now());
-    if (due.length && !hermesRunning() && !tbStarting) {
+    if (due.length && !hermesRunning() && !tbStarting && !(pickEngine('tradingbot', agentCfg('tradingbot')) === 'claude' && spendNow().paused)) {
       saveScheduled(scheduledList().filter(x => Date.parse(x) > Date.now())); // one cycle covers every overdue entry
       try { await createTradingbotRun({ source: 'scheduler' }); tbState.note = null; }
       catch (e) { tbState.note = `scheduled cycle (${fmtPT(due[0])}) skipped: ${e.message}`; }
       return;
     }
-    if (!tb.enabled) { tbState.nextCycle = null; await maybeStudy(Infinity); return; }
+    // every enabled trading agent (TradingBot, Phil) has its own interval; they share the one Hermes slot and take turns
+    const enabled = AGENT_LIST.filter(A => agentCfg(A.id).enabled);
+    for (const A of AGENT_LIST) if (!enabled.includes(A)) agentState(A.id).nextCycle = null;
+    if (!enabled.length) { await maybeStudy(Infinity); return; }
     const market = await getMarket();
-    tbState.mode = marketMode(market);
-    const minutes = { full: tb.cycleMinutes, extended: tb.extendedCycleMinutes ?? 30, 'crypto-only': tb.cryptoCycleMinutes }[tbState.mode];
-    const intervalMin = Math.max(5, Number(minutes) || 15);
-    const last = lastTradingbotRun();
-    const lastT = last ? Date.parse(last.createdAt) : 0;
-    const next = lastT ? lastT + intervalMin * 60_000 : Date.now();
-    tbState.nextCycle = new Date(Math.max(next, Date.now())).toISOString();
+    const mode = marketMode(market);
+    const plans = enabled.map(A => {
+      const cfg = agentCfg(A.id), S = agentState(A.id);
+      S.mode = A.type === 'pm' ? null : mode;
+      const minutes = A.type === 'pm' ? cfg.cycleMinutes : { full: cfg.cycleMinutes, extended: cfg.extendedCycleMinutes ?? 30, 'crypto-only': cfg.cryptoCycleMinutes }[mode];
+      const intervalMin = Math.max(5, Number(minutes) || 15);
+      const last = lastTradingbotRun(A.id);
+      const lastT = last ? Date.parse(last.createdAt) : 0;
+      const next = lastT ? lastT + intervalMin * 60_000 : Date.now();
+      S.nextCycle = new Date(Math.max(next, Date.now())).toISOString();
+      return { A, S, next, review: false };
+    });
     // the no-overlap lock covers trading cycles and dev runs alike (both are Hermes)
-    if (hermesRunning() || tbStarting) { tbState.note = null; return; }
-    const review = await reviewDue(market);
-    if (!review && Date.now() < next) { tbState.note = null; await maybeStudy(next - Date.now()); return; }
-    if (!paperAccountExists()) { tbState.note = 'no paper account — initialise one on the Paper Desk'; return; }
-    if (!resolveHermes()) { tbState.note = 'Hermes not installed'; return; }
-    if (!fs.existsSync(TRADINGBOT_MD)) { tbState.note = 'dashboard/tradingbot.md missing'; return; }
-    tbState.note = null;
-    await createTradingbotRun({ source: 'scheduler', mode: review ? 'review' : tbState.mode });
+    if (hermesRunning() || tbStarting) { for (const p of plans) p.S.note = null; return; }
+    const ready = [];
+    for (const p of plans) {
+      if (!agentAccountExists(p.A.id)) { p.S.note = p.A.id === 'tradingbot' ? 'no paper account — initialise one on the Paper Desk' : `no paper account — create ${p.A.name}'s account on the ${p.A.name} page`; continue; }
+      if (!fs.existsSync(p.A.persona)) { p.S.note = `dashboard/${path.basename(p.A.persona)} missing`; continue; }
+      p.review = p.A.type === 'paper' ? await reviewDue(market, p.A.id) : false;
+      p.S.note = null;
+      ready.push(p);
+    }
+    // daily reviews first, then whichever agent is most overdue
+    const dueAgents = ready.filter(p => p.review || Date.now() >= p.next).sort((a, b) => (Number(b.review) - Number(a.review)) || (a.next - b.next));
+    if (!dueAgents.length) { await maybeStudy(ready.length ? Math.min(...ready.map(p => p.next)) - Date.now() : Infinity); return; }
+    const pick = dueAgents[0];
+    if (pickEngine(pick.A.kind, agentCfg(pick.A.id), pick.review ? 'review' : pick.A.type === 'pm' ? null : mode) === 'hermes' && !resolveHermes()) { pick.S.note = 'Hermes not installed'; return; }
+    try { await createTradingbotRun({ source: 'scheduler', mode: pick.review ? 'review' : pick.A.type === 'pm' ? null : mode, agent: pick.A.id }); }
+    catch (e) { pick.S.note = 'scheduler: ' + e.message; }
   } catch (e) {
     tbState.note = 'scheduler: ' + e.message;
   } finally {
@@ -1389,15 +1808,16 @@ async function schedulerTick() {
 }
 let schedTimer = null;
 
-async function tradingbotInfo() {
+async function tradingbotInfo(agent = 'tradingbot') {
   const bin = resolveHermes();
   const [version, ollama] = await Promise.all([hermesVersion(bin), ollamaStatus()]);
-  const snap = tradingbotSnapshot();
+  const snap = tradingbotSnapshot(agent);
   return { ...snap, hermes: { installed: !!bin, version, path: bin }, ollama: { ...ollama, modelInstalled: ollama.models.some(m => m === snap.model || m === snap.model + ':latest') } };
 }
-async function updateTradingbot(body) {
+async function updateTradingbot(body, agent = 'tradingbot') {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('body must be a JSON object');
   const patch = {};
+  if (agent !== 'tradingbot' && body.studyEnabled !== undefined) throw bad('studyEnabled applies to TradingBot only');
   if (body.enabled !== undefined) {
     if (typeof body.enabled !== 'boolean') throw bad('enabled must be a boolean');
     patch.enabled = body.enabled;
@@ -1418,12 +1838,18 @@ async function updateTradingbot(body) {
     if (typeof body.cycleMinutes === 'boolean' || !Number.isInteger(n) || n < 5 || n > 240) throw bad('cycleMinutes must be an integer between 5 and 240');
     patch.cycleMinutes = n;
   }
-  if (!Object.keys(patch).length) throw bad('nothing to update (enabled, studyEnabled, model, cycleMinutes)');
-  config.tradingbot = { ...DEFAULT_TRADINGBOT, ...(config.tradingbot || {}), ...patch };
+  if (body.claudeSpendCapUsd !== undefined) {
+    if (agent !== 'tradingbot') throw bad('claudeSpendCapUsd applies to the desk (TradingBot endpoint) only');
+    try { patch.claudeSpendCapUsd = validateSpendCap(body.claudeSpendCapUsd, spend.totalUsd); } catch (e) { throw bad(e.message); }
+  }
+  if (!Object.keys(patch).length) throw bad('nothing to update (enabled, studyEnabled, model, cycleMinutes, claudeSpendCapUsd)');
+  if (agent === 'tradingbot') config.tradingbot = { ...DEFAULT_TRADINGBOT, ...(config.tradingbot || {}), ...patch };
+  else config[AGENTS[agent].cfgKey] = { ...AGENT_DEFAULTS[agent], ...(config[AGENTS[agent].cfgKey] || {}), ...patch };
   writeConfig(config);
   tradingbotChanged();
+  if (patch.claudeSpendCapUsd !== undefined) broadcastGlobal({ type: 'spend', spend: spendSnapshot() });
   if (patch.enabled) setTimeout(() => schedulerTick(), 1000).unref?.();
-  return tradingbotInfo();
+  return tradingbotInfo(agent);
 }
 
 // ---------- usage ----------
@@ -1457,7 +1883,7 @@ function computeUsage() {
   }
   for (const b of [all, today]) { b.claude.costUsd = round(b.claude.costUsd); b.hermes.costUsd = 0; }
   return {
-    claude: all.claude, hermes: all.hermes, today: { claude: today.claude, hermes: today.hermes },
+    claude: all.claude, hermes: all.hermes, today: { claude: today.claude, hermes: today.hermes }, spend: spendSnapshot(),
     byDay: [...byDay.values()].map(d => ({ ...d, claudeCostUsd: round(d.claudeCostUsd) })).sort((a, b) => a.date.localeCompare(b.date)),
     byKind: [...byKind.values()].map(k => ({ ...k, costUsd: round(k.costUsd) })).sort((a, b) => b.runs - a.runs),
   };
@@ -1532,6 +1958,26 @@ function chartSymbol(v) {
   const s = typeof v === 'string' ? v.trim() : '';
   if (!SYMBOL_RE.test(s)) throw bad('symbol must match ^[A-Za-z0-9.^=-]{1,20}$ (and not start with "-")');
   return s.toUpperCase();
+}
+/** Bot fills + FIFO round trips for one chart symbol (stock/crypto exact, options on the underlying), across all three paper books. */
+function chartTrades(q) {
+  const symbol = chartSymbol(q.get('symbol'));
+  const books = [
+    { agent: 'tradingbot', label: 'TradingBot', dir: AGENTS.tradingbot.paperDir },
+    { agent: 'tradingbot-0dte', label: 'TradingBot 0DTE', dir: path.join(TRADER_DIR, 'paper-0dte') },
+    { agent: 'phil', label: 'Phil', dir: AGENTS.phil.paperDir },
+  ];
+  const trips = [], fills = [];
+  for (const b of books) {
+    const mine = readJsonl(path.join(b.dir, 'trades.jsonl')).filter((f) => matchesSymbol(f.symbol, symbol));
+    const tag = { agent: b.agent, label: b.label };
+    const occ = (r) => { const o = occParse(r.symbol); return o ? { occ: o } : {}; };
+    for (const f of mine) fills.push({ ...f, ...tag, ...occ(f) });
+    for (const t of roundTrips(mine)) trips.push({ ...t, ...tag, ...occ(t) });
+  }
+  fills.sort((a, b) => (Date.parse(a.t) || 0) - (Date.parse(b.t) || 0));
+  trips.sort((a, b) => (Date.parse(b.entryT) || 0) - (Date.parse(a.entryT) || 0));
+  return { symbol, trips, fills };
 }
 function chartInterval(v, dflt = '1d') {
   const s = v == null || v === '' ? dflt : String(v);
@@ -1848,17 +2294,35 @@ async function handle(req, res) {
     return sendJson(res, 200, list);
   }
   if (m === 'POST' && p === '/api/runs') return sendJson(res, 200, await createRun(await readBody(req)));
-  if (m === 'GET' && p === '/api/paper') return sendJson(res, 200, await paperSnapshot());
-  if (m === 'POST' && p === '/api/paper/init') return sendJson(res, 200, await paperInit(await readBody(req)));
-  if (m === 'GET' && p === '/api/tradingbot') return sendJson(res, 200, await tradingbotInfo());
-  if (m === 'POST' && p === '/api/tradingbot') return sendJson(res, 200, await updateTradingbot(await readBody(req)));
+  // trading-agent routes take ?agent=tradingbot|phil (default tradingbot); validated against AGENTS
+  if (m === 'GET' && p === '/api/paper') return sendJson(res, 200, await paperSnapshot(agentId(url.searchParams.get('agent'), 'paper')));
+  if (m === 'POST' && p === '/api/paper/init') { const a = agentId(url.searchParams.get('agent'), 'paper'); return sendJson(res, 200, await paperInit(await readBody(req), a)); }
+  if (m === 'GET' && p === '/api/zerodte') return sendJson(res, 200, await zerodteSnapshot());
+  if (m === 'GET' && p === '/api/philpm') return sendJson(res, 200, await pmSnapshot('philpm'));
+  if (m === 'POST' && p === '/api/philpm/init') return sendJson(res, 200, await pmInit(await readBody(req), 'philpm'));
+  if (m === 'GET' && p === '/api/models') return sendJson(res, 200, await modelsInfo());
+  if (m === 'POST' && p === '/api/models/load') return sendJson(res, 200, await loadModel(await readBody(req)));
+  if (m === 'POST' && p === '/api/models/unload') return sendJson(res, 200, await unloadModel(await readBody(req)));
+  if (m === 'GET' && p === '/api/tradingbot') return sendJson(res, 200, await tradingbotInfo(agentId(url.searchParams.get('agent'))));
+  if (m === 'POST' && p === '/api/tradingbot') { const a = agentId(url.searchParams.get('agent')); return sendJson(res, 200, await updateTradingbot(await readBody(req), a)); }
   if (m === 'POST' && p === '/api/tradingbot/cycle') {
+    const q = url.searchParams.get('agent');
     const body = await readBody(req);
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('body must be a JSON object');
-    return sendJson(res, 200, await createTradingbotRun({ source: 'user', prompt: body.prompt }));
+    if (q != null && body.agent != null && q !== body.agent) throw bad('agent in query and body differ');
+    return sendJson(res, 200, await createTradingbotRun({ source: 'user', prompt: body.prompt, agent: agentId(q ?? body.agent) }));
   }
   if (m === 'POST' && p === '/api/tradingbot/schedule') return sendJson(res, 200, scheduleCycle(await readBody(req)));
   if (m === 'GET' && p === '/api/usage') return sendJson(res, 200, computeUsage());
+  if (m === 'GET' && p === '/api/claude-spend') return sendJson(res, 200, spendSnapshot());
+  if (m === 'POST' && p === '/api/claude-spend/reset') return sendJson(res, 200, resetSpend(await readBody(req)));
+  if (m === 'GET' && p === '/api/brain/runs') return sendJson(res, 200, { runs: brainRuns(), spend: spendSnapshot() });
+  if (m === 'POST' && p === '/api/hermes/task') return sendJson(res, 200, await createHermesTask(await readBody(req)));
+  if (m === 'GET' && p === '/api/usage/claude-code') {
+    // reads this machine's ~/.claude/projects logs (local-only server); separate from /api/usage so a cold scan never blocks it
+    try { return sendJson(res, 200, await claudeCodeUsage()); }
+    catch (e) { console.error('claude-code usage', e); return sendJson(res, 500, { error: 'claude-code usage failed: ' + e.message }); }
+  }
   if (m === 'GET' && p === '/api/memory') return sendJson(res, 200, await memorySnapshot());
   if (m === 'GET' && p === '/api/research') return sendJson(res, 200, await researchSnapshot());
   if (m === 'POST' && p === '/api/research/study') return sendJson(res, 200, await createStudyRun({ source: 'user' }));
@@ -1884,13 +2348,14 @@ async function handle(req, res) {
     if (m === 'GET' && p === '/api/chart/snapshot') return sendJson(res, 200, await chartPy(['snapshot', chartSymbol(q.get('symbol'))]));
     if (m === 'GET' && p === '/api/chart/analysis') return sendJson(res, 200, await chartPy(['analysis', chartSymbol(q.get('symbol'))]));
     if (m === 'GET' && p === '/api/chart/sim') return sendJson(res, 200, await chartSim(q));
+    if (m === 'GET' && p === '/api/chart/trades') return sendJson(res, 200, chartTrades(q));
     if (p === '/api/chart/annotations') {
       if (m === 'GET') return sendJson(res, 200, await chartPy(['annotations', chartSymbol(q.get('symbol'))]));
       if (m === 'POST') return sendJson(res, 200, await addAnnotation(q, await readBody(req)));
       if (m === 'DELETE') return sendJson(res, 200, await deleteAnnotation(q));
     }
     if (m === 'GET' && p === '/api/chart/stream') return chartStream(req, res, q);
-    if (['/api/chart', '/api/chart/levels', '/api/chart/snapshot', '/api/chart/analysis', '/api/chart/sim', '/api/chart/annotations', '/api/chart/stream'].includes(p)) return sendJson(res, 405, { error: 'method not allowed' });
+    if (['/api/chart', '/api/chart/levels', '/api/chart/snapshot', '/api/chart/analysis', '/api/chart/sim', '/api/chart/trades', '/api/chart/annotations', '/api/chart/stream'].includes(p)) return sendJson(res, 405, { error: 'method not allowed' });
     return sendJson(res, 404, { error: 'not found' });
   }
   if (m === 'GET' && p === '/api/events') {
@@ -1901,12 +2366,16 @@ async function handle(req, res) {
     return;
   }
 
-  const rm = /^\/api\/runs\/([A-Za-z0-9_]+)(\/(stream|reply|stop))?$/.exec(p);
+  const rm = /^\/api\/runs\/([A-Za-z0-9_]+)(\/(stream|reply|stop|result))?$/.exec(p);
   if (rm) {
     const st = runs.get(rm[1]);
     if (!st) return sendJson(res, 404, { error: 'run not found' });
     const action = rm[3];
-    if (!action && m === 'GET') return sendJson(res, 200, { run: st.run, events: st.events });
+    if (!action && m === 'GET') {
+      const workers = st.run.brain || st.run.hermesOnly ? [...runs.values()].map(s => s.run).filter(r => r.kind === 'hermes-task' && r.parentId === st.run.id).sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1)) : undefined;
+      return sendJson(res, 200, { run: st.run, events: st.events, ...(workers ? { workers } : {}) });
+    }
+    if (action === 'result' && m === 'GET') return sendJson(res, 200, runResult(st));
     if (action === 'stream' && m === 'GET') {
       openSse(req, res);
       for (const ev of st.events) sseWrite(res, ev);
@@ -1925,6 +2394,7 @@ async function handle(req, res) {
 
 // ---------- boot ----------
 loadPersistedRuns();
+loadSpend();
 const server = http.createServer((req, res) => {
   handle(req, res).catch(e => {
     const code = e instanceof HttpError ? e.code : 500;
@@ -1941,11 +2411,15 @@ server.on('error', e => { console.error('server error:', e.message); process.exi
 
 // background loops
 scheduleMonitor();
+settleTimer = setInterval(() => { settleTick(); }, 15 * 60_000);
+setTimeout(() => { settleTick(); }, 20_000);
 schedTimer = setInterval(() => { schedulerTick(); }, 30_000);
+const pinTimer = setInterval(() => { pinKeepAlive(); }, 60_000);
+setTimeout(() => { pinKeepAlive(); }, 5000);
 setTimeout(() => { schedulerTick(); }, 3000);
 
 function shutdown() {
-  clearTimeout(monTimer); clearInterval(schedTimer);
+  clearTimeout(monTimer); clearInterval(schedTimer); clearInterval(settleTimer); clearInterval(pinTimer);
   for (const p of chartPollers.values()) clearTimeout(p.timer);
   for (const st of runs.values()) if (st.proc) { st.stopping = true; killTree(st.proc); }
   setTimeout(() => process.exit(0), 500).unref();

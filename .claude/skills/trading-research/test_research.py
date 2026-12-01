@@ -132,5 +132,31 @@ class Discovery(Base):
             research.parse_feed(b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]><rss/>')
 
 
+class Playbook(Base):
+    def test_playbook_and_dead_ends(self):
+        for src, out, f in [("a.com", "ok", 3), ("a.com", "fail", 0), ("b.com", "ok", 5), ("c.com", "empty", 0), ("c.com", "blocked", 0)]:
+            self.assertEqual(self.run_cli("playbook", "add", "--source", src, "--outcome", out, "--facts", str(f), "--seconds", "1.5")[0], 0)
+        code, r = self.run_cli("playbook", "show")
+        self.assertEqual([x["source"] for x in r["sources"]][:2], ["b.com", "a.com"])
+        self.assertEqual(r["dead_ends"], ["c.com"])
+        self.assertEqual(r["sources"][1]["ok_rate"], 0.5)
+
+    def test_brief(self):
+        self.assertIsNone(self.run_cli("brief", "show")[1]["brief"])
+        self.assertEqual(self.run_cli("brief", "set", "--text", "watch BTC 60k")[0], 0)
+        self.assertEqual(self.run_cli("brief", "show")[1]["brief"]["text"], "watch BTC 60k")
+        code, r = self.run_cli("brief", "set", "--text", "x" * 3001)
+        self.assertEqual(code, 2)
+        self.assertFalse(r["ok"])
+
+    def test_suggest_source_does_not_touch_allowlist(self):
+        sp = os.path.join(research.HERE, "sources.json")
+        before = open(sp, "rb").read()
+        self.assertEqual(self.run_cli("suggest-source", "--url", "https://example.org/x", "--why", "good")[0], 0)
+        self.assertEqual(self.run_cli("suggest-source", "--url", "ftp://x", "--why", "bad")[0], 2)
+        self.assertEqual(before, open(sp, "rb").read())
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "source-suggestions.jsonl")))
+
+
 if __name__ == "__main__":
     unittest.main()

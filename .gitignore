@@ -12,3 +12,9 @@ graphify-out/cache/
 dashboard/server.log
 graphify-out/.graphify_build_state.json
 .superpowers/
+dashboard/models-state.json
+dashboard/claude-spend.json
+
+# runtime output
+dashboard/server.err.log
+paper_status.json

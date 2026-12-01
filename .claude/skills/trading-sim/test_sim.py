@@ -247,6 +247,57 @@ class Portfolio(Base):
         self.assertEqual(len(r["positions"]), 2)
 
 
+class TimeBudget(Base):
+    def test_budget_respected_and_more_paths(self):
+        import time
+        t0 = time.time()
+        r = sim.sim_trade(args(time_budget=2.0))
+        self.assertLess(time.time() - t0, 4.0)
+        self.assertEqual(r["stopped_by"], "time")
+        self.assertEqual(r["time_budget_s"], 2.0)
+        self.assertLess(r["sim_seconds"], 3.0)
+        for k in ("bootstrap", "gbm"):
+            self.assertGreater(r["paths_run"][k], 4000)
+            self.assertEqual(r["methods"][k]["paths_run"], r["methods"][k]["paths"])
+        self.assertIn(r["verdict"], ("TAKE", "SKIP"))
+        self.assertIn("stopped by time", sim.fmt_trade(r))
+
+    def test_path_cap(self):
+        os.environ["SIM_PATH_CAP_TEST"] = "3000"
+        try:
+            r = sim.sim_trade(args(time_budget=5.0, paths=1000))
+        finally:
+            del os.environ["SIM_PATH_CAP_TEST"]
+        self.assertEqual(r["stopped_by"], "path_cap")
+        self.assertEqual(r["paths_run"], {"bootstrap": 3000, "gbm": 3000})
+
+    def test_default_has_no_budget_keys(self):
+        r = sim.sim_trade(args())
+        for k in ("time_budget_s", "sim_seconds", "stopped_by", "paths_run"):
+            self.assertNotIn(k, r)
+
+    def test_bad_budget(self):
+        with self.assertRaises(sim.SimError):
+            sim.sim_trade(args(time_budget=0.2))
+
+    def test_reservoir_close_to_exact(self):
+        rel = [(0.0, 0.004, -0.004, 0.0005 * ((-1) ** i) + 0.0002 * (i % 7 - 3)) for i in range(200)]
+        N = 5
+        sb, tb = [math.log(0.97)] * N, [math.log(1.06)] * N
+        res = sim.run_bootstrap(rel, N, sb, tb, True, 20000, random.Random(3))
+        val = lambda j, x, at_open=False: 100 * math.exp(x)
+        exact = sim.summarize(res, val, 100.0, 97.0, 106.0)
+        acc = sim.Acc(val, 100.0, 97.0, 106.0, False, cap=3000)
+        for i in range(0, len(res), 5000):
+            acc.add(res[i:i + 5000])
+        st = acc.stats()
+        self.assertEqual(len(acc.res), 3000)
+        for k in ("p_target_first", "p_stop_first", "ev_pct", "ev_r"):
+            self.assertEqual(st[k], exact[k])
+        for k in ("median_close", "p5", "p95", "var95_pct", "cvar95_pct"):
+            self.assertAlmostEqual(st[k], exact[k], delta=max(0.6, abs(exact[k]) * 0.05), msg=k)
+
+
 class CLI(Base):
     def test_cli_json_and_exit_codes(self):
         env = dict(os.environ, TRADING_SIM_PRICES=self.fix)

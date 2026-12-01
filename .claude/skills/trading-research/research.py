@@ -503,8 +503,92 @@ def cmd_digest(a):
     return res, "\n".join(lines)
 
 
+# ---------------------------------------------------------------- playbook / brief (study self-improvement)
+
+OUTCOMES = ("ok", "fail", "stale", "empty", "blocked")
+BRIEF_MAX = 3000
+
+
+def cmd_playbook_add(a):
+    if a.facts < 0 or a.seconds < 0:
+        raise Rejected("facts and seconds must be >= 0")
+    row = {"ts": iso_z(now_utc()), "source": a.source.strip(), "outcome": a.outcome,
+           "facts": a.facts, "seconds": round(a.seconds, 2), "note": (a.note or "").strip()[:300]}
+    if not row["source"]:
+        raise Rejected("--source is empty")
+    append_jsonl("playbook.jsonl", row)
+    return {"ok": True, "entry": row}, "playbook: %s %s facts=%d" % (row["source"], row["outcome"], a.facts)
+
+
+def playbook_stats():
+    agg = {}
+    for r in read_jsonl("playbook.jsonl"):
+        s = agg.setdefault(r.get("source", "?"), {"source": r.get("source", "?"), "tries": 0, "ok": 0, "facts": 0, "seconds": 0.0})
+        s["tries"] += 1
+        s["ok"] += 1 if r.get("outcome") == "ok" else 0
+        s["facts"] += int(r.get("facts") or 0)
+        s["seconds"] += float(r.get("seconds") or 0)
+        s["last_outcome"] = r.get("outcome")
+        s["last_note"] = r.get("note", "")
+    rows = []
+    for s in agg.values():
+        n = s["tries"]
+        rows.append({"source": s["source"], "tries": n, "ok_rate": round(s["ok"] / n, 2), "avg_facts": round(s["facts"] / n, 2),
+                     "avg_seconds": round(s["seconds"] / n, 2), "last_outcome": s["last_outcome"], "last_note": s["last_note"],
+                     "_ok": s["ok"]})
+    rows.sort(key=lambda r: (-r["ok_rate"], -r["avg_facts"]))
+    dead = [r["source"] for r in rows if r["tries"] >= 2 and r["_ok"] == 0]
+    for r in rows:
+        del r["_ok"]
+    return rows, dead
+
+
+def cmd_playbook_show(a):
+    rows, dead = playbook_stats()
+    lines = ["%s  tries=%d ok=%.0f%% facts=%.1f sec=%.1f last=%s %s" % (
+        r["source"], r["tries"], r["ok_rate"] * 100, r["avg_facts"], r["avg_seconds"], r["last_outcome"], r["last_note"])
+        for r in rows] or ["playbook empty"]
+    if dead:
+        lines.append("DEAD ENDS (skip): " + ", ".join(dead))
+    return {"ok": True, "sources": rows, "dead_ends": dead}, "\n".join(lines)
+
+
+def cmd_brief_set(a):
+    text = a.text.strip()
+    if not text:
+        raise Rejected("--text is empty")
+    if len(text) > BRIEF_MAX:
+        raise Rejected("brief is %d chars, max %d" % (len(text), BRIEF_MAX))
+    row = {"generated_utc": iso_z(now_utc()), "text": text}
+    os.makedirs(data_dir(), exist_ok=True)
+    with open(path("brief-latest.json"), "w", encoding="utf-8") as f:
+        json.dump(row, f, ensure_ascii=False, indent=1)
+    append_jsonl("briefs.jsonl", row)
+    return {"ok": True, "brief": row}, "brief saved (%d chars)" % len(text)
+
+
+def cmd_brief_show(a):
+    try:
+        with open(path("brief-latest.json"), encoding="utf-8") as f:
+            row = json.load(f)
+    except (FileNotFoundError, ValueError):
+        return {"ok": True, "brief": None}, "no brief yet"
+    return {"ok": True, "brief": row}, "[%s]\n%s" % (row.get("generated_utc"), row.get("text", ""))
+
+
+def cmd_suggest_source(a):
+    url = a.url.strip()
+    if not re.match(r"^https?://", url):
+        raise Rejected("--url must be http(s)")
+    row = {"ts": iso_z(now_utc()), "url": url, "why": a.why.strip()[:500]}
+    append_jsonl("source-suggestions.jsonl", row)
+    return {"ok": True, "suggestion": row}, "suggested (a human must add it to sources.json): %s" % url
+
+
 COMMANDS = {"sources": cmd_sources, "next": cmd_next, "search": cmd_search, "feed": cmd_feed, "read": cmd_read,
-            "note": cmd_note, "notes": cmd_notes, "digest": cmd_digest}
+            "note": cmd_note, "notes": cmd_notes, "digest": cmd_digest,
+            "playbook-add": cmd_playbook_add, "playbook-show": cmd_playbook_show, "brief-set": cmd_brief_set,
+            "brief-show": cmd_brief_show, "suggest-source": cmd_suggest_source}
 
 
 def build_parser():
@@ -541,11 +625,33 @@ def build_parser():
     sp.add_argument("--limit", type=int, default=30)
     sp = add("digest", "per-desk summary")
     sp.add_argument("--per-desk", type=int, default=3)
+    pb = sub.add_parser("playbook", help="which sources work (study self-improvement)")
+    pbs = pb.add_subparsers(dest="sub", required=True)
+    sp = pbs.add_parser("add", help="log one fetch attempt")
+    sp.add_argument("--source", required=True)
+    sp.add_argument("--outcome", choices=OUTCOMES, required=True)
+    sp.add_argument("--facts", type=int, required=True)
+    sp.add_argument("--seconds", type=float, required=True)
+    sp.add_argument("--note")
+    pbs.add_parser("show", help="per-source aggregate, best first")
+    br = sub.add_parser("brief", help="hand-off brief for Hermes and the trading agents")
+    brs = br.add_subparsers(dest="sub", required=True)
+    sp = brs.add_parser("set", help="write the latest brief")
+    sp.add_argument("--text", required=True)
+    brs.add_parser("show", help="print the latest brief")
+    sp = add("suggest-source", "suggest a new source (a human edits sources.json)")
+    sp.add_argument("--url", required=True)
+    sp.add_argument("--why", required=True)
+    for grp in (pbs, brs):
+        for sp in grp.choices.values():
+            sp.add_argument("--json", action="store_true")
     return p
 
 
 def main(argv=None):
     a = build_parser().parse_args(argv)
+    if a.cmd in ("playbook", "brief"):
+        a.cmd = a.cmd + "-" + a.sub
     try:
         res, txt = COMMANDS[a.cmd](a)
     except Rejected as e:

@@ -78,8 +78,11 @@ BACKOFF = 5.0
 PAUSE = 0.5
 CACHE_TTL = {"5m": 300, "1h": 900, "1d": 3600}
 RULE_MAX_LOSS = 15.0            # % of position, the user's hard rule
+ZERODTE_MAX_LOSS = 70.0         # 0DTE long options only (matches trader-paper ZERODTE_MAX_LOSS_PCT)
 RISK_FREE = 0.04                 # Black-Scholes rate (flat assumption)
 BLOCK = 5
+PATH_CAP = 5000000              # per method, with --time-budget
+RESERVOIR_CAP = 200000          # outcomes kept for percentiles/VaR/CVaR
 GATES = {  # TAKE thresholds; strict compares inclusively (>= / <=)
     "default": {"min_ev": 0.10, "max_pstop": 0.50, "max_cvar": 15.0, "inclusive": False},
     "strict": {"min_ev": 0.30, "max_pstop": 0.35, "max_cvar": 10.0, "inclusive": True},
@@ -639,6 +642,102 @@ def history_stats(results, entry, stop, target, valuer, short=False):
 
 # ---------------------------------------------------------------- trade
 
+class Acc(object):
+    """Streaming version of summarize(): counts and sums are exact, percentiles/VaR/CVaR come from a
+    bounded reservoir sample so memory stays flat however many paths run."""
+
+    def __init__(self, valuer, entry, stop, target, short, cap=RESERVOIR_CAP, seed=7):
+        self.valuer, self.entry, self.stop, self.target, self.short = valuer, entry, stop, target, short
+        self.cap = cap
+        self.rng = random.Random(seed)
+        self.n = 0
+        self.cnt = [0, 0, 0, 0]
+        self.sum_ret = 0.0
+        self.res = []
+
+    def add(self, results):
+        valuer, entry, stop, target, short = self.valuer, self.entry, self.stop, self.target, self.short
+        cnt, res, cap, rr = self.cnt, self.res, self.cap, self.rng.random
+        for kind, j, x, adv, advj in results:
+            cnt[kind] += 1
+            if kind == 1:
+                px = target
+            elif kind == 2:
+                px = stop
+            elif kind == 3:
+                po = valuer(j, x, True)
+                px = max(stop, po) if short else min(stop, po)
+            else:
+                px = valuer(j, x, False)
+            a = valuer(advj, adv, False) if kind < 2 else px
+            if short:
+                ret = 1.0 - px / entry
+                mae = max(0.0, max(a, entry) / entry - 1.0)
+            else:
+                ret = px / entry - 1.0
+                mae = max(0.0, 1.0 - min(a, entry) / entry)
+            self.sum_ret += ret
+            self.n += 1
+            if len(res) < cap:
+                res.append((ret, px, mae))
+            else:
+                i = int(rr() * self.n)
+                if i < cap:
+                    res[i] = (ret, px, mae)
+
+    def stats(self):
+        n, cnt = self.n, self.cnt
+        risk = abs(self.entry - self.stop) / self.entry
+        rets = sorted(r[0] for r in self.res)
+        exits = sorted(r[1] for r in self.res)
+        maes = sorted(r[2] for r in self.res)
+        tail = rets[:max(1, int(0.05 * len(rets)))]
+        ev = self.sum_ret / n
+        return {
+            "paths": n,
+            "p_target_first": round(cnt[1] / n, 4),
+            "p_stop_first": round((cnt[2] + cnt[3]) / n, 4),
+            "p_gap_through_stop": round(cnt[3] / n, 4),
+            "p_neither": round(cnt[0] / n, 4),
+            "ev_pct": round(ev * 100, 3),
+            "ev_r": round(ev / risk, 3) if risk > 0 else None,
+            "median_close": round(pct(exits, 0.5), 4),
+            "p5": round(pct(exits, 0.05), 4),
+            "p95": round(pct(exits, 0.95), 4),
+            "var95_pct": round(max(0.0, -pct(rets, 0.05)) * 100, 2),
+            "cvar95_pct": round(max(0.0, -sum(tail) / len(tail)) * 100, 2),
+            "max_adverse_pct_p95": round(pct(maes, 0.95) * 100, 2),
+        }
+
+
+def path_cap():
+    try:
+        return max(1, int(os.environ.get("SIM_PATH_CAP_TEST", PATH_CAP)))
+    except ValueError:
+        return PATH_CAP
+
+
+def run_budgeted(runner, acc, budget, batch):
+    """Run runner(paths) in batches into acc until `budget` seconds pass or the path cap is hit.
+    -> (seconds, stopped_by)."""
+    cap = path_cap()
+    t0 = time.time()
+    size = max(100, min(batch, cap))
+    while True:
+        size = min(size, cap - acc.n)
+        tb = time.time()
+        acc.add(runner(size))
+        dt = max(1e-6, time.time() - tb)
+        el = time.time() - t0
+        if acc.n >= cap:
+            return el, "path_cap"
+        if el >= budget:
+            return el, "time"
+        # size the next batch to fit what is left, so one batch never blows the budget
+        fit = int(size / dt * (budget - el) * 0.9)
+        size = max(100, min(fit, 200000))
+
+
 def parse_horizon(text, kind):
     """-> (interval, range, bars, label, drop_gaps)."""
     h = (text or "").strip().lower()
@@ -802,10 +901,21 @@ def sim_trade(a):
     methods = ["bootstrap", "gbm"] if a.method == "both" else [a.method]
     out_methods = {}
     timings = {}
+    budget = getattr(a, "time_budget", None)
+    budget_info = {}
+    if budget is not None and not (1.0 <= budget <= 300.0):
+        raise SimError("--time-budget must be between 1 and 300 seconds", 2)
     if "bootstrap" in methods:
         ts = time.time()
-        res = run_bootstrap(rel, N, sb, tb, long_dir, paths, random.Random(a.seed))
-        out_methods["bootstrap"] = summarize(res, valuer, entry, stop, target, short)
+        if budget:
+            rg = random.Random(a.seed)
+            acc = Acc(valuer, entry, stop, target, short, seed=a.seed + 100)
+            sec, why = run_budgeted(lambda n_: run_bootstrap(rel, N, sb, tb, long_dir, n_, rg), acc, budget / len(methods), paths)
+            out_methods["bootstrap"] = acc.stats()
+            budget_info["bootstrap"] = (acc.n, sec, why)
+        else:
+            res = run_bootstrap(rel, N, sb, tb, long_dir, paths, random.Random(a.seed))
+            out_methods["bootstrap"] = summarize(res, valuer, entry, stop, target, short)
         timings["bootstrap"] = round(time.time() - ts, 2)
     if "gbm" in methods:
         ts = time.time()
@@ -813,8 +923,15 @@ def sim_trade(a):
             mu = -0.5 * sig_bar * sig_bar
         else:
             mu = 0.5 * (mean_bar + 0.5 * sig_bar * sig_bar) - 0.5 * sig_bar * sig_bar
-        res = run_gbm(N, sig_bar, mu, sb, tb, long_dir, paths, random.Random(a.seed + 1))
-        g = summarize(res, valuer, entry, stop, target, short)
+        if budget:
+            rg = random.Random(a.seed + 1)
+            acc = Acc(valuer, entry, stop, target, short, seed=a.seed + 101)
+            sec, why = run_budgeted(lambda n_: run_gbm(N, sig_bar, mu, sb, tb, long_dir, n_, rg), acc, budget / len(methods), paths)
+            g = acc.stats()
+            budget_info["gbm"] = (acc.n, sec, why)
+        else:
+            res = run_gbm(N, sig_bar, mu, sb, tb, long_dir, paths, random.Random(a.seed + 1))
+            g = summarize(res, valuer, entry, stop, target, short)
         g["vol_annual_pct"] = round(sig_bar * math.sqrt(bpy) * 100, 1)
         g["drift_annual_pct"] = round((mu + 0.5 * sig_bar * sig_bar) * bpy * 100, 1)
         out_methods["gbm"] = g
@@ -839,9 +956,15 @@ def sim_trade(a):
     }
 
     # ---- the gate
-    max_cvar = min(max_cvar_in, RULE_MAX_LOSS)
-    if max_cvar_in > RULE_MAX_LOSS:
-        notes.append("--max-cvar %.1f ignored above the 15%% rule: using 15" % max_cvar_in)
+    zerodte = bool(opt and kind == "option" and exp_d == today)
+    rule_max = ZERODTE_MAX_LOSS if zerodte else RULE_MAX_LOSS
+    if zerodte:
+        max_cvar = rule_max
+        notes.append("0DTE option: the max-loss rule is %.0f%% of premium; CVaR cap %.0f%%" % (rule_max, rule_max))
+    else:
+        max_cvar = min(max_cvar_in, RULE_MAX_LOSS)
+        if max_cvar_in > RULE_MAX_LOSS:
+            notes.append("--max-cvar %.1f ignored above the 15%% rule: using 15" % max_cvar_in)
     stop_pct = abs(entry - stop) / entry * 100
     r_mult = abs(target - entry) / abs(entry - stop)
     ok = True
@@ -861,9 +984,9 @@ def sim_trade(a):
     reasons.append("%s CVaR95 %.1f%% %s %.0f%% (the worst 5%% of outcomes lose %.1f%% of the position on average)" % (
         "PASS" if cv_ok else "FAIL", top["cvar95_pct"], "<=" if cv_ok else ">", max_cvar, top["cvar95_pct"]))
     ok &= cv_ok
-    rule_ok = stop_pct <= RULE_MAX_LOSS + 1e-9
+    rule_ok = stop_pct <= rule_max + 1e-9
     reasons.append("%s stop is %.1f%% %s entry (rule: max %.0f%%)" % (
-        "PASS" if rule_ok else "FAIL", stop_pct, "above" if short else "below", RULE_MAX_LOSS))
+        "PASS" if rule_ok else "FAIL", stop_pct, "above" if short else "below", rule_max))
     ok &= rule_ok
     if hist["fired"]:
         reasons.append("INFO history: %d past entries -> target %.0f%%, stop %.0f%%, neither %.0f%%, avg %+.2fR" % (
@@ -893,10 +1016,18 @@ def sim_trade(a):
         "methods": out_methods, "history": hist,
         "option": dict(opt, iv=round(iv, 4), T_years=round(T0, 4), model_premium=round(model0, 4)) if opt else None,
         "gate": {"preset": gate, "min_ev_r": min_ev, "max_p_stop_first": max_pstop, "max_cvar95_pct": max_cvar,
-                 "inclusive": incl, "max_stop_pct": RULE_MAX_LOSS},
+                 "inclusive": incl, "max_stop_pct": rule_max},
         "verdict": verdict, "reasons": reasons,
         "timings_s": timings, "elapsed_s": round(time.time() - t0, 2),
     })
+    if budget:
+        for k, v in budget_info.items():
+            out_methods[k]["paths_run"] = v[0]
+        result["time_budget_s"] = budget
+        result["sim_seconds"] = round(sum(v[1] for v in budget_info.values()), 2)
+        result["stopped_by"] = "path_cap" if all(v[2] == "path_cap" for v in budget_info.values()) else "time"
+        result["paths_run"] = dict((k, v[0]) for k, v in budget_info.items())
+        result["paths"] = min(v[0] for v in budget_info.values())
     return result
 
 
@@ -923,6 +1054,10 @@ def fmt_trade(r):
         L.append("%-14s %7.1f%% %7.1f%% %7.1f%% %+7.2f %8s %6.1f%%" % (
             "history(%d)" % h["fired"], h["p_target_first"] * 100, h["p_stop_first"] * 100,
             (1 - h["p_target_first"] - h["p_stop_first"]) * 100, h["ev_r"], "", h["cvar95_pct"]))
+    if r.get("time_budget_s"):
+        L.append("Time budget %gs: ran %s paths, %.1fs of simulation, stopped by %s" % (
+            r["time_budget_s"], ", ".join("%s %s" % (k, format(v, ",")) for k, v in r["paths_run"].items()),
+            r["sim_seconds"], r["stopped_by"]))
     L.append("Exit %s: median %s  p5 %s  p95 %s" % (unit, num(r["median_close"]), num(r["p5"]), num(r["p95"])))
     L.append("VERDICT: %s" % r["verdict"])
     for x in r["reasons"]:
@@ -1291,6 +1426,7 @@ def build_parser():
     t.add_argument("--min-ev", type=float)
     t.add_argument("--max-pstop", type=float)
     t.add_argument("--max-cvar", type=float)
+    t.add_argument("--time-budget", type=float, help="seconds (1..300): run path batches until spent, decide on all of them")
     t.add_argument("--seed", type=int, default=19)
     t.add_argument("--json", action="store_true")
 

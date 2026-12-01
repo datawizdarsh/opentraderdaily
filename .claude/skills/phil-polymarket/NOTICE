@@ -1,0 +1,12 @@
+phil-polymarket (OpenTraderDaily)
+
+Portions of pmapi.py and ledger.py are derived from Phil by bennyjo,
+https://github.com/bennyjo/phil (core/pmapi.py, core/ledger.py, core/resolve.py),
+licensed under the Apache License, Version 2.0 (see LICENSE-phil).
+
+These files were MODIFIED for OpenTraderDaily and are PAPER-ONLY: the
+real-money execution path (core/real.py, REAL.md, Pearl Connect, wallet and
+signer code), git/lease code, subprocess calls, the POST request path and the
+fcntl lock were removed; caps are hard-coded constants; a Windows-safe lock,
+slippage, a minimum-edge rule and a new CLI (phil_pm.py) were added.
+phil_pm.py and test_phil_pm.py are new files written for OpenTraderDaily.

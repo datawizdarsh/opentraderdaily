@@ -3,7 +3,7 @@
 // price lines, paper fills as markers, live bars over SSE, sim overlay, saved analyses, "Ask TradingBot" (analysis only).
 // Optional "TradingView view" swaps in TradingView's own embeddable widget (their delayed data; never read by us).
 // All data text reaches the DOM through textContent (h()) or the DOM-only markdown renderer.
-import { h, $, clear, FINAL, TZ, TZ_LABEL, fmtNum, fmtCompact, fmtWhenET, api, toast } from './lib.js';
+import { h, $, clear, FINAL, TZ, TZ_LABEL, fmtNum, fmtCompact, fmtWhenET, api, toast, pnl, signedPct } from './lib.js';
 import { createStreamView, renderMarkdown, engineBadge } from './stream.js';
 import { onTab, currentTab } from './tabs.js';
 
@@ -19,7 +19,7 @@ const PREF_KEY = 'otd.analysis.v1';
 const A = {
   symbol: 'SPY', interval: '1d',
   on: { sma20: true, sma50: true, ema9: false, ema21: false, vwap: true, bb20: false, levels: true, ann: true, fills: true, sim: true, rsi: true, macd: true, live: true, tv: false },
-  data: null, times: [], levels: [], annotations: [], analyses: [], snapshot: null, sim: null, paper: null, bot: null,
+  data: null, times: [], levels: [], annotations: [], analyses: [], snapshot: null, sim: null, paper: null, bot: null, trades: null,
   err: null, loading: false, token: 0, pick: false, hover: false, started: false, es: null, simBusy: false,
 };
 let ctx = null;
@@ -155,7 +155,7 @@ export function analysisOnRun(run, prev) {
 }
 export function analysisOnEvent(ev) {
   if (ev.type === 'chart' && ev.symbol === A.symbol && A.started) loadAnnotations();
-  else if (ev.type === 'paper' && A.started) loadPaper();
+  else if (ev.type === 'paper' && A.started) { loadPaper(); loadTrades(); }
   else if (ev.type === 'tradingbot' && ev.state && typeof ev.state === 'object') { A.bot = { ...(A.bot || {}), ...ev.state }; renderAskState(); }
 }
 
@@ -166,6 +166,7 @@ function start() {
     loadAll(true);
     loadPaper();
     loadBot();
+    loadTrades();
   } else {
     if (A.on.tv) mountTv();
     startLive();
@@ -349,7 +350,7 @@ async function loadAll(symbolChanged) {
   if (token !== A.token) return;
   renderSub();
   // side panels follow the symbol; a newer load (e.g. an interval click right after a symbol click) must not skip them
-  if (symbolChanged || A.metaSym !== A.symbol) { A.metaSym = A.symbol; loadLevels(); loadAnnotations(); loadSnapshot(); loadAnalysis(); }
+  if (symbolChanged || A.metaSym !== A.symbol) { A.metaSym = A.symbol; loadLevels(); loadAnnotations(); loadSnapshot(); loadAnalysis(); loadTrades(); }
   else drawMarkers();
   startLive();
 }
@@ -416,6 +417,13 @@ async function loadPaper() {
   try { A.paper = await api('/api/paper'); } catch { A.paper = null; }
   renderChips(); drawLines(); drawMarkers();
 }
+async function loadTrades() {
+  const sym = A.symbol;
+  try { const d = await api('/api/chart/trades?' + new URLSearchParams({ symbol: sym })); if (sym === A.symbol) A.trades = d; }
+  catch { if (sym === A.symbol) A.trades = null; }
+  if (sym !== A.symbol) return;
+  renderTrips(); drawLines(); drawMarkers();
+}
 async function loadBot() {
   try { A.bot = await api('/api/tradingbot'); } catch { /* keep last */ }
   renderAskState();
@@ -442,11 +450,21 @@ function drawLines() {
   if (A.on.levels) for (const l of A.levels) addLine('levels', l.price, LEVEL_COLOR(P, l.kind), String(l.kind || 'level').toUpperCase(), 2, l.strength >= 3 ? 2 : 1);
   if (A.on.ann) for (const a of A.annotations) if ((a.kind || 'level') === 'level') addLine('ann', a.price, AUTHOR_COLOR(P, a.author), `${a.author || 'user'}: ${a.text || 'level'}`, 0, 1);
   if (A.on.fills) {
-    const pos = positionFor(A.symbol);
-    if (pos) {
-      addLine('fills', pos.entry, P.text, 'entry', 0, 1);
-      addLine('fills', pos.stop, P.down, 'stop', 2, 2);
-      addLine('fills', pos.target, P.up, 'target', 2, 2);
+    const open = (A.trades?.trips || []).filter((t) => t.open && t.symbol === A.symbol);
+    if (open.length) {
+      for (const t of open) {
+        const tag = AGENT_TAG[t.agent] || '';
+        addLine('fills', t.entryPrice, P.text, `${tag} entry`.trim(), 0, 1);
+        addLine('fills', t.stop, P.down, `${tag} stop`.trim(), 2, 2);
+        addLine('fills', t.target, P.up, `${tag} target`.trim(), 2, 2);
+      }
+    } else if (!A.trades) {
+      const pos = positionFor(A.symbol);
+      if (pos) {
+        addLine('fills', pos.entry, P.text, 'entry', 0, 1);
+        addLine('fills', pos.stop, P.down, 'stop', 2, 2);
+        addLine('fills', pos.target, P.up, 'target', 2, 2);
+      }
     }
   }
   if (A.on.sim && A.sim && A.sim.symbol === A.symbol) {
@@ -455,6 +473,17 @@ function drawLines() {
     addLine('sim', pr.stop, P.downText, 'sim stop', 1, 1);
     addLine('sim', pr.target, P.upText, 'sim target', 1, 1);
   }
+}
+const AGENT_TAG = { tradingbot: 'TB', 'tradingbot-0dte': '0DTE', phil: 'PHIL' };
+function optName(o, short) { // "SPY 734C" or "SPY 734C 11/30"
+  if (!o) return '';
+  return `${o.underlying} ${o.strike}${o.right}` + (short ? '' : ` ${o.expiry.slice(5, 7)}/${o.expiry.slice(8)}`);
+}
+function markerText(tr, side) {
+  const tag = AGENT_TAG[tr.agent] || '';
+  const px = fmtNum(tr.price, precisionFor(tr.price));
+  if (tr.occ && String(tr.symbol).toUpperCase() !== A.symbol) return `${tag} ${side.toUpperCase()} ${optName(tr.occ, true)} @ ${px}`; // premium, not underlying price
+  return `${tag} ${side.toUpperCase()} ${tr.qty != null ? fmtNum(tr.qty, +tr.qty < 1 ? 4 : 2) + ' ' : ''}@ ${px}`;
 }
 function tradeSec(t) {
   if (typeof t === 'number') return t > 1e12 ? Math.floor(t / 1000) : t;
@@ -467,14 +496,13 @@ function drawMarkers() {
   const out = [];
   if (A.times.length) {
     if (A.on.fills) {
-      for (const tr of A.paper?.trades || []) {
-        if (String(tr.symbol || '').toUpperCase() !== A.symbol) continue;
+      for (const tr of A.trades?.fills || []) {
         const ts = tradeSec(tr.t); const bt = ts == null ? null : snapTime(ts);
         if (bt == null) continue;
         const side = String(tr.side || '').toLowerCase();
         const up = side === 'buy' || side === 'cover';
         out.push({ time: bt, position: up ? 'belowBar' : 'aboveBar', color: up ? P.up : P.down, shape: up ? 'arrowUp' : 'arrowDown',
-          text: `${side.toUpperCase()} ${tr.qty != null ? fmtNum(tr.qty, +tr.qty < 1 ? 4 : 2) + ' ' : ''}@ ${fmtNum(tr.price, precisionFor(tr.price))}` });
+          text: markerText(tr, side) });
       }
     }
     if (A.on.ann) {
@@ -488,6 +516,45 @@ function drawMarkers() {
   }
   out.sort((a, b) => a.time - b.time);
   try { C.markers.setMarkers(out); } catch (e) { console.warn('markers', e); }
+}
+
+// ---------------------------------------------------------------- Bot trades panel
+function gotoTrip(t) {
+  if (!C || !A.times.length) return;
+  const a = tradeSec(t.entryT); if (a == null) return;
+  const b = t.exitT ? tradeSec(t.exitT) : null;
+  const step = A.times.length > 1 ? Math.max(1, A.times[A.times.length - 1] - A.times[A.times.length - 2]) : 60;
+  const pad = Math.max(step * 20, ((b ?? a) - a) * 0.25);
+  try { C.main.timeScale().setVisibleRange({ from: a - pad, to: (b ?? a) + pad }); } catch { /* range outside data */ }
+}
+function renderTrips() {
+  const box = $('an-trips');
+  if (!box) return;
+  clear(box);
+  const sub = $('an-trips-sub');
+  const trips = A.trades?.trips || [];
+  if (sub) sub.textContent = trips.length ? `${trips.length} trip${trips.length === 1 ? '' : 's'} · ${trips.filter((t) => t.open).length} open` : '';
+  if (!trips.length) { box.append(h('p', { class: 'empty', text: `No bot trades for ${A.symbol}` })); return; }
+  const first = A.times[0];
+  const head = ['Agent', 'Symbol', 'Entry', 'Exit', 'Qty', 'P&L', 'Exit reason'];
+  const rows = trips.map((t) => {
+    const a = tradeSec(t.entryT), b = t.exitT ? tradeSec(t.exitT) : null;
+    const out = first != null && a != null && (b ?? a) < first;
+    const reasonFull = t.open ? '' : [t.exitTrigger, t.exitReason].filter(Boolean).join(': ');
+    const sym = t.occ ? optName(t.occ, false) : t.symbol;
+    return h('tr', { class: 'trip-row', tabindex: '0', title: 'Show on chart', onclick: () => gotoTrip(t), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); gotoTrip(t); } } },
+      h('td', { text: t.label || t.agent }),
+      h('td', { class: 'sym' }, sym, t.side === 'short' ? h('span', { class: 'muted', text: ' short' }) : null, out ? h('span', { class: 'muted', title: 'Outside the loaded chart bars', text: ' · outside chart range' }) : null),
+      h('td', { class: 'num', title: t.entryT }, h('div', { text: fmtWhenET(t.entryT) }), h('div', { class: 'muted', text: fmtNum(t.entryPrice, precisionFor(t.entryPrice)) })),
+      h('td', { class: 'num', title: t.exitT || '' }, t.open ? h('span', { class: 'muted', text: 'open' }) : [h('div', { text: fmtWhenET(t.exitT) }), h('div', { class: 'muted', text: fmtNum(t.exitPrice, precisionFor(t.exitPrice)) })]),
+      h('td', { class: 'num', text: fmtNum(t.qty, Number.isInteger(t.qty) ? 0 : 4) }),
+      h('td', { class: 'num' }, t.pnl == null ? '—' : [pnl(t.pnl), h('div', { class: 'muted', text: signedPct(t.pnlPct, 1) })]),
+      h('td', { class: 'trip-reason', title: reasonFull }, reasonFull.length > 60 ? reasonFull.slice(0, 57) + '…' : (reasonFull || (t.open ? '' : '—'))));
+  });
+  box.append(h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
+    h('caption', { class: 'sr-only', text: 'Bot trades for ' + A.symbol + ', newest first' }),
+    h('thead', null, h('tr', null, head.map((c, i) => h('th', { scope: 'col', class: i >= 2 && i <= 5 ? 'num' : null, text: c })))),
+    h('tbody', null, rows))));
 }
 
 // ---------------------------------------------------------------- legend + messages

@@ -316,6 +316,21 @@ class PaperTest(unittest.TestCase):
         self.rejected("buy", other, "--qty", "1", "--stop", "1", "--strategy", "options", "--reason", "x",
                       contains="no price")
 
+    # -- 0DTE exception (70% stop, $200 daily budget)
+    def test_zerodte_stop_and_budget(self):
+        z1, z2 = "AAPL261130C00200000", "AAPL261130C00210000"
+        self.set_prices(dict(BASE_PRICES, **{z1: {"price": 0.40, "ask": 0.40}, z2: {"price": 0.40, "ask": 0.40}}))
+        buy = lambda sym, stop, q="1": ("buy", sym, "--qty", q, "--stop", stop, "--strategy", "options", "--reason", "x")
+        self.ok(*buy(z1, "0.16"))                                      # 60% loss accepted (cost $40)
+        self.ok("sell", z1, "--reason", "x")                           # closed, still counts toward budget
+        self.rejected(*buy(z2, "0.10"), contains="0DTE rule is max 70%")   # 75% rejected
+        self.rejected(*buy(z2, "0.16", "5"), contains="0DTE budget")   # 40 used + 200 > 200
+        self.ok(*buy(z2, "0.16"))                                      # 40 + 40 <= 200
+
+    def test_non_zerodte_option_stop_20pct_still_rejected(self):
+        self.rejected("buy", OPT, "--qty", "1", "--stop", "1.60", "--strategy", "options", "--reason", "x",
+                      contains="max 15% loss")
+
     # -- daily rules
     def test_daily_loss_limit_blocks_buys_not_sells(self):
         self.ok("rules", "--set", "max_account_loss_pct=20")   # isolate the daily limit from the account halt

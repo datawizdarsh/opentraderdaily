@@ -34,6 +34,16 @@
           <span class="rail-label">Paper desk</span>
           <span class="tab-dot" id="tab-paper-dot" aria-hidden="true"></span>
         </a></li>
+        <li><a class="rail-link" id="tab-phil" href="#phil" title="Phil — second paper trader">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+          <span class="rail-label">Phil</span>
+          <span class="tab-dot" id="tab-phil-dot" aria-hidden="true"></span>
+        </a></li>
+        <li><a class="rail-link" id="tab-philpm" href="#philpm" title="Phil · Polymarket — paper prediction-market bets">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17M8 9h8M8 15h8"/></svg>
+          <span class="rail-label">Phil · Polymarket</span>
+          <span class="tab-dot" id="tab-philpm-dot" aria-hidden="true"></span>
+        </a></li>
         <li><a class="rail-link" id="tab-analysis" href="#analysis" title="Stock analysis">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M9 16v5M15 3v6M15 15v6"/><rect x="7" y="8" width="4" height="8" rx="1"/><rect x="13" y="9" width="4" height="6" rx="1"/></svg>
           <span class="rail-label">Stock analysis</span>
@@ -235,6 +245,7 @@
             <span class="mkt" id="paper-market" data-s="closed"><span class="dot" aria-hidden="true"></span><span id="paper-market-label">Market …</span></span>
             <button type="button" class="btn btn-ghost btn-sm" id="paper-refresh">Refresh</button>
           </div>
+          <div id="spend-banner-paper" hidden></div>
 
                     <section class="hero" id="hero" aria-label="Weekly mission">
             <div>
@@ -275,7 +286,7 @@
               <section class="panel bot" id="bot-panel" aria-labelledby="bot-h">
                 <div class="panel-head">
                   <h2 id="bot-h">TradingBot</h2>
-                  <p class="panel-sub bot-label">TradingBot — Hermes Agent · local model · $0 API cost</p>
+                  <p class="panel-sub bot-label" id="bot-label">TradingBot — Hermes Agent · local model · $0 API cost</p>
                 </div>
                 <div id="bot-body"></div>
                 <div class="bot-run">
@@ -287,6 +298,11 @@
               </section>
             </div>
           </div>
+
+          <section class="panel" id="zerodte-panel" aria-labelledby="zerodte-h">
+            <div class="panel-head"><h2 id="zerodte-h">0DTE</h2><p class="panel-sub" id="zerodte-sub">Own $200 paper account. Times in PT.</p></div>
+            <div id="zerodte-body"><p class="empty">Loading…</p></div>
+          </section>
 
           <div class="folds">
             <div class="col">
@@ -315,6 +331,140 @@
                 <summary><span class="fold-title"><h2 id="init-h">Account</h2><span class="panel-sub">Start or reset the paper account</span></span></summary>
                 <div class="fold-body"><div id="paper-init"></div></div>
               </details>
+            </div>
+          </div>
+        </div>
+
+        <!-- ============================== Phil (phil.js): second Hermes paper trader, own account ============================== -->
+        <div class="page" id="panel-phil" aria-labelledby="phil-h" hidden>
+          <div class="page-head">
+            <div class="page-title">
+              <h1 id="phil-h" tabindex="-1">Phil <span class="serif">desk</span></h1>
+              <p class="page-sub" id="phil-sub">Phil's own paper account. A calibration-first Hermes trader: same markets and hard rules as TradingBot, separate money.</p>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="phil-refresh">Refresh</button>
+          </div>
+
+          <section class="hero" id="phil-hero" aria-label="Phil's weekly mission">
+            <div>
+              <span class="hero-chip"><span class="live-dot" id="phil-live" data-s="off"></span><span id="phil-chip">Paper only</span></span>
+              <h2><span class="w" style="animation-delay:.45s">Weekly</span> <span class="w" style="animation-delay:.52s">mission —</span> <span class="w serif" style="animation-delay:.6s" id="phil-togo">…</span></h2>
+              <p id="phil-hero-p">Loading Phil's account…</p>
+              <div class="hero-stats">
+                <div class="hero-stat"><b id="phil-eq">—</b><span>equity</span></div>
+                <div class="hero-stat"><b id="phil-pnl">—</b><span id="phil-pnl-l">total P&amp;L</span></div>
+                <div class="hero-stat"><b id="phil-cash">—</b><span>cash</span></div>
+              </div>
+              <div class="hero-actions" id="phil-actions"></div>
+            </div>
+            <div class="gauge" id="phil-gauge">
+              <svg viewBox="0 0 36 36" aria-hidden="true">
+                <circle class="g-track" cx="18" cy="18" r="15.9155" pathLength="100"/><circle class="g-val" id="phil-ring" cx="18" cy="18" r="15.9155" pathLength="100" style="stroke-dasharray:0 100"/></svg>
+              <div class="g-mid"><b id="phil-pct">—</b><span id="phil-pct-l">of target</span></div>
+            </div>
+          </section>
+
+          <section class="panel panel-flush" aria-label="Phil account summary">
+            <div class="tiles" id="phil-tiles"></div>
+            <div class="today" id="phil-today"></div>
+          </section>
+
+          <div class="split split-paper">
+            <div class="col">
+              <section class="panel" aria-labelledby="phil-equity-h">
+                <div class="panel-head"><h2 id="phil-equity-h">Equity curve</h2><p class="panel-sub" id="phil-equity-sub"></p></div>
+                <div id="phil-equity"></div>
+              </section>
+              <section class="panel" aria-labelledby="phil-pos-h">
+                <div class="panel-head"><h2 id="phil-pos-h">Open positions</h2><p class="panel-sub" id="phil-pos-sub"></p></div>
+                <div id="phil-positions"></div>
+              </section>
+            </div>
+            <div class="col">
+              <section class="panel bot" id="phil-bot-panel" aria-labelledby="phil-bot-h">
+                <div class="panel-head">
+                  <h2 id="phil-bot-h">Phil</h2>
+                  <p class="panel-sub bot-label" id="phil-label">Hermes Agent · same local model as TradingBot · they take turns</p>
+                </div>
+                <div id="phil-bot-body"></div>
+                <div class="bot-run">
+                  <div class="bot-run-head" id="phil-run-head"></div>
+                  <div class="stream stream-sm" id="phil-stream" role="log" aria-live="polite" aria-relevant="additions" aria-label="Latest Phil cycle output" tabindex="0">
+                    <p class="empty">No Phil cycles yet.</p>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <section class="panel" aria-labelledby="phil-trades-h">
+            <div class="panel-head"><h2 id="phil-trades-h">Trade log</h2><p class="panel-sub" id="phil-trades-sub"></p></div>
+            <div id="phil-trades"></div>
+          </section>
+        </div>
+
+        <!-- ============================== Phil · Polymarket (philpm.js): paper prediction-market bets ============================== -->
+        <div class="page" id="panel-philpm" aria-labelledby="philpm-h" hidden>
+          <div class="page-head">
+            <div class="page-title">
+              <h1 id="philpm-h" tabindex="-1">Phil · <span class="serif">Polymarket</span></h1>
+              <p class="page-sub">Paper bets against live public Polymarket prices. No wallet, no keys, no real money — Phil is scored on calibration (Brier) against the market.</p>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="philpm-refresh">Refresh</button>
+          </div>
+
+          <section class="hero" aria-label="Phil Polymarket weekly goal">
+            <div>
+              <span class="hero-chip"><span class="live-dot" id="philpm-live" data-s="off"></span><span id="philpm-chip">Paper only</span></span>
+              <h2><span class="w" style="animation-delay:.45s">Bankroll</span> <span class="w" style="animation-delay:.52s">goal —</span> <span class="w serif" style="animation-delay:.6s" id="philpm-togo">…</span></h2>
+              <p id="philpm-hero-p">Loading the bankroll…</p>
+              <div class="hero-stats">
+                <div class="hero-stat"><b id="philpm-eq">—</b><span>equity</span></div>
+                <div class="hero-stat"><b id="philpm-pnl">—</b><span id="philpm-pnl-l">total P&amp;L</span></div>
+                <div class="hero-stat"><b id="philpm-cash">—</b><span>cash</span></div>
+              </div>
+              <div class="hero-actions" id="philpm-actions"></div>
+            </div>
+            <div class="gauge">
+              <svg viewBox="0 0 36 36" aria-hidden="true">
+                <circle class="g-track" cx="18" cy="18" r="15.9155" pathLength="100"/><circle class="g-val" id="philpm-ring" cx="18" cy="18" r="15.9155" pathLength="100" style="stroke-dasharray:0 100"/></svg>
+              <div class="g-mid"><b id="philpm-pct">—</b><span id="philpm-pct-l">of the goal gain</span></div>
+            </div>
+          </section>
+
+          <section class="panel panel-flush" aria-label="Phil Polymarket summary">
+            <div class="tiles" id="philpm-tiles"></div>
+          </section>
+
+          <div class="split split-paper">
+            <div class="col">
+              <section class="panel" aria-labelledby="philpm-open-h">
+                <div class="panel-head"><h2 id="philpm-open-h">Open bets</h2><p class="panel-sub" id="philpm-open-sub"></p></div>
+                <div id="philpm-open"></div>
+              </section>
+              <section class="panel" aria-labelledby="philpm-settled-h">
+                <div class="panel-head"><h2 id="philpm-settled-h">Settled bets</h2><p class="panel-sub" id="philpm-settled-sub"></p></div>
+                <div id="philpm-settled"></div>
+              </section>
+            </div>
+            <div class="col">
+              <section class="panel bot" aria-labelledby="philpm-bot-h">
+                <div class="panel-head">
+                  <h2 id="philpm-bot-h">Phil · Polymarket</h2>
+                  <p class="panel-sub bot-label" id="philpm-label">Hermes Agent · same local model · takes turns with the other agents</p>
+                </div>
+                <div id="philpm-bot-body"></div>
+                <div class="bot-run">
+                  <div class="bot-run-head" id="philpm-run-head"></div>
+                  <div class="stream stream-sm" id="philpm-stream" role="log" aria-live="polite" aria-relevant="additions" aria-label="Latest Phil Polymarket cycle output" tabindex="0">
+                    <p class="empty">No Phil · Polymarket cycles yet.</p>
+                  </div>
+                </div>
+              </section>
+              <section class="panel" aria-labelledby="philpm-cal-h">
+                <div class="panel-head"><h2 id="philpm-cal-h">Calibration</h2><p class="panel-sub" id="philpm-cal-sub">Stated probability vs how often those bets won.</p></div>
+                <div id="philpm-cal"></div>
+              </section>
             </div>
           </div>
         </div>
@@ -361,6 +511,10 @@
                 </div>
                 <p class="empty" id="an-chart-msg" hidden></p>
               </section>
+              <section class="panel an-trips-panel" aria-labelledby="an-trips-h">
+                <div class="panel-head"><h2 id="an-trips-h">Bot trades</h2><p class="panel-sub" id="an-trips-sub"></p></div>
+                <div id="an-trips"><p class="empty">Loading…</p></div>
+              </section>
             </div>
             <div class="col stack">
               <section class="panel" aria-labelledby="an-snap-h">
@@ -398,6 +552,7 @@
             <div class="page-title">
               <h1 id="usage-h" tabindex="-1">Usage <span class="serif">&amp; spend</span></h1>
               <p class="page-sub" id="usage-sub">Claude Code spend and tokens from saved runs. TradingBot runs locally — $0 API cost.</p>
+              <p class="page-sub" id="usage-spend">Claude spend: —</p>
             </div>
             <button type="button" class="btn btn-ghost btn-sm" id="usage-refresh">Refresh</button>
           </div>
@@ -431,6 +586,13 @@
             <div class="panel-head"><h2 id="ukind-h">By kind</h2><p class="panel-sub">Every saved run, grouped by what started it.</p></div>
             <div class="u-rows" id="usage-kinds"></div>
           </section>
+          <section class="panel" aria-labelledby="ucc-h">
+            <div class="panel-head">
+              <h2 id="ucc-h">Claude Code on this <span class="serif">project</span></h2>
+              <p class="panel-sub" id="ucc-sub">Every Claude Code session on this project, from the local logs.</p>
+            </div>
+            <div id="usage-cc"><p class="empty">Opens with the Usage tab.</p></div>
+          </section>
         </div>
 
         <!-- ============================== Dev ============================== -->
@@ -442,6 +604,15 @@
             </div>
             <button type="button" class="btn btn-ghost btn-sm" id="dev-refresh">Refresh</button>
           </div>
+          <div id="spend-banner-dev" hidden></div>
+          <section class="panel" aria-labelledby="brain-h">
+            <div class="panel-head">
+              <h2 id="brain-h">Claude brain log</h2>
+              <p class="panel-sub" id="brain-spend">Claude spend: —</p>
+              <button type="button" class="btn btn-ghost btn-sm" id="brain-refresh">Refresh</button>
+            </div>
+            <div class="bl-list" id="brain-log"><p class="empty">Loading…</p></div>
+          </section>
           <section class="panel" aria-label="Dev branch status and new run">
             <div id="dev-status"></div>
             <form class="goal dev-goal" id="dev-form" autocomplete="off">

@@ -7,8 +7,11 @@ import {
 import { createStreamView, renderMarkdown, engineBadge, tokTotal, tokDetail, costText, isHermes } from './stream.js';
 import { initTabs, onTab } from './tabs.js';
 import { initPaper, paperOnEvent, paperOnRun } from './paper.js';
+import { initPhil, philOnEvent, philOnRun } from './phil.js';
+import { initPhilPm, philPmOnEvent, philPmOnRun } from './philpm.js';
 import { initUsage, usageOnRun } from './usage.js';
 import { initDev, devOnEvent, devOnRun } from './dev.js';
+import { initBrainLog, brainOnEvent, brainOnRun } from './brainlog.js';
 import { initMemory, memoryOnRun, missionOnEvent } from './memory.js';
 import { initAnalysis, analysisOnRun, analysisOnEvent } from './analysis.js';
 import { initShell } from './shell.js';
@@ -198,8 +201,11 @@ function upsertRun(run) {
   if (prev && !FINAL.has(prev.status) && FINAL.has(run.status)) scheduleTraderRefresh();
   if (state.selectedRun === run.id && prev && FINAL.has(prev.status) && !FINAL.has(run.status)) mainView.connect(run.id);
   paperOnRun(run, prev);
+  philOnRun(run, prev);
+  philPmOnRun(run, prev);
   usageOnRun(run, prev);
   devOnRun(run, prev);
+  brainOnRun(run);
   memoryOnRun(run, prev);
   analysisOnRun(run, prev);
   researchOnRun(run, prev);
@@ -785,8 +791,10 @@ function connectGlobal() {
       if (r && !(r.activeSkills || []).includes(ev.skill)) r.activeSkills = [...(r.activeSkills || []), ev.skill];
       flashNode(ev.skill);
       updateNodes();
-    } else if (ev.type === 'paper' || ev.type === 'tradingbot') { paperOnEvent(ev); analysisOnEvent(ev); if (ev.type === 'tradingbot') researchOnEvent(ev); }
+    } else if (ev.type === 'paper' || ev.type === 'tradingbot') { brainOnEvent(ev); paperOnEvent(ev); analysisOnEvent(ev); if (ev.type === 'tradingbot') researchOnEvent(ev); }
+    else if (ev.type === 'agent') { brainOnEvent(ev); philOnEvent(ev); philPmOnEvent(ev); }
     else if (ev.type === 'dev') devOnEvent(ev);
+    else if (ev.type === 'spend') brainOnEvent(ev);
     else if (ev.type === 'mission') missionOnEvent(ev);
     else if (ev.type === 'chart') analysisOnEvent(ev);
   };
@@ -800,6 +808,8 @@ async function loadRuns() {
     renderRuns(); updateCounts(); updateNodes();
     if (state.selectedRun) renderRunHead();
     paperOnRun(null, null);
+    philOnRun(null, null);
+    philPmOnRun(null, null);
     devOnRun(null, null);
   } catch { /* health shows offline */ }
 }
@@ -822,8 +832,11 @@ async function boot() {
   initTabs();
   const ctx = { skillTitle, getRun: (id) => state.runs.get(id), runs: () => sortedRuns(), openRun: openRunInConsole };
   initPaper(ctx);
+  initPhil(ctx);
+  initPhilPm(ctx);
   initUsage(ctx);
   initDev(ctx);
+  initBrainLog();
   initMemory(ctx);
   initAnalysis(ctx);
   initResearch(ctx);

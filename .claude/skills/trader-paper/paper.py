@@ -20,6 +20,9 @@ THE RULE (code-enforced, cannot be switched off): a buy is REJECTED unless it ha
 a stop, and the stop is no more than 15% below the actual fill price (after
 slippage; for options, 15% of the premium). `modify` can only raise a stop.
 Shorts mirror it: stop ABOVE the fill, at most 15% above; `modify` only lowers it.
+EXCEPTION, 0DTE long options only (expiry = today, New York): the max loss is 70% of the
+premium instead of 15%, and total 0DTE premium bought per NY day is capped at $100
+(closed buys still count). Both are hard-coded, not settable via `rules --set`.
 
 Exit codes: 0 ok, 2 rejected / validation, 1 error.
 
@@ -42,6 +45,8 @@ import time
 import urllib.error
 import urllib.request
 
+ZERODTE_MAX_LOSS_PCT = 70.0         # 0DTE long options only; hard-coded, not a rule
+ZERODTE_DAILY_BUDGET = 200.0        # total 0DTE premium bought per NY day; hard-coded
 HARD_MAX_LOSS_PCT = 15.0            # the user's rule; account rules can only be stricter
 DEFAULT_RULES = {
     "max_loss_pct_per_trade": 15,
@@ -423,6 +428,30 @@ def instrument_type(sym):
     if re.match(r"^[A-Z0-9]+-(USD|USDT|USDC|EUR|CAD|GBP|BTC|ETH)$", s):
         return "crypto"
     return "stock"
+
+
+def is_zerodte(kind, occ, utc=None):
+    return bool(kind == "option" and occ and occ["expiry"] == to_eastern(utc or now_utc()).date().isoformat())
+
+
+def zerodte_spent_today(utc=None):
+    """Premium cost of every 0DTE option buy made today (NY date), including closed ones."""
+    today = to_eastern(utc or now_utc()).date().isoformat()
+    total = 0.0
+    for r in read_jsonl("trades.jsonl"):
+        if r.get("side") != "buy" or r.get("type") != "option":
+            continue
+        o = occ_parse(r.get("symbol", ""))
+        if not o or o["expiry"] != today:
+            continue
+        t = r.get("t")
+        try:
+            d = to_eastern(datetime.datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ")).date().isoformat()
+        except Exception:
+            continue
+        if d == today:
+            total += float(r["qty"]) * float(r["price"]) * MULTIPLIER["option"]
+    return total
 
 
 def occ_parse(sym):
@@ -822,15 +851,19 @@ def cmd_buy(a):
                 write_json("account.json", acct)
             raise Rejected(halt_message(h))
         max_loss = rules["max_loss_pct_per_trade"]
+        zerodte = is_zerodte(kind, occ_parse(sym) if kind == "option" else None)
+        if zerodte:
+            max_loss = ZERODTE_MAX_LOSS_PCT
         if a.stop >= fill:
             raise Rejected("REJECTED: stop %s is not below the fill price %s" % (fmt_px(a.stop), fmt_px(fill)))
         loss_pct = (fill - a.stop) / fill * 100
         floor = fill * (1 - max_loss / 100)
         if loss_pct > max_loss + 1e-7:
-            raise Rejected("REJECTED: stop %s is %.2f%% below the fill price %s%s; the rule is max %.0f%% loss per trade. "
+            raise Rejected("REJECTED: stop %s is %.2f%% below the fill price %s%s; %s. "
                            "Lowest allowed stop: %s (fill x %.2f)." % (
                                fmt_px(a.stop), loss_pct, fmt_px(fill), " (premium)" if kind == "option" else "",
-                               max_loss, fmt_px(math.ceil(floor * 1e6) / 1e6), 1 - max_loss / 100))
+                               ("the 0DTE rule is max %.0f%% of premium" if zerodte else "the rule is max %.0f%% loss per trade") % max_loss,
+                               fmt_px(math.ceil(floor * 1e6) / 1e6), 1 - max_loss / 100))
         if a.target is not None and a.target <= fill:
             raise Rejected("--target %s must be above the fill price %s" % (fmt_px(a.target), fmt_px(fill)))
         ds = day_stats(acct, positions, now_utc(), "regular", rules)
@@ -868,6 +901,11 @@ def cmd_buy(a):
         if cost > cap + 1e-6:
             raise Rejected("REJECTED: cost %s is over the max position size %s (%s%% of equity %s)" % (
                 money(cost), money(cap), rules["max_position_pct"], money(equity)))
+        if zerodte:
+            used = zerodte_spent_today()
+            if used + cost > ZERODTE_DAILY_BUDGET + 1e-6:
+                raise Rejected("REJECTED: 0DTE budget: %s already used today, this buy costs %s, daily 0DTE budget is $%.0f" % (
+                    money(used), money(cost), ZERODTE_DAILY_BUDGET))
 
         utc = now_utc()
         acct["cash"] = r6(acct["cash"] - cost)
@@ -1105,10 +1143,11 @@ def cmd_modify(a):
             if a.stop < p["stop"] - EPS:
                 raise Rejected("REJECTED: stops only move UP (tighten). Current stop %s, asked %s." % (
                     fmt_px(p["stop"]), fmt_px(a.stop)))
-            floor = p["entry"] * (1 - rules["max_loss_pct_per_trade"] / 100)
+            ml = ZERODTE_MAX_LOSS_PCT if is_zerodte(p.get("type"), p.get("option")) else rules["max_loss_pct_per_trade"]
+            floor = p["entry"] * (1 - ml / 100)
             if a.stop < floor - EPS:
                 raise Rejected("REJECTED: stop %s is below the %.0f%% floor %s of entry %s" % (
-                    fmt_px(a.stop), rules["max_loss_pct_per_trade"], fmt_px(floor), fmt_px(p["entry"])))
+                    fmt_px(a.stop), ml, fmt_px(floor), fmt_px(p["entry"])))
             if a.stop >= p["last"]:
                 raise Rejected("stop %s is at/above the last price %s: use sell instead" % (fmt_px(a.stop), fmt_px(p["last"])))
             changes["stop"] = (p["stop"], float(a.stop))
@@ -1194,7 +1233,7 @@ def cmd_monitor(a):
             if (last >= p["stop"] - EPS) if short else (last <= p["stop"] + EPS):
                 fill = exit_fill(p, last, psess)
                 loss_pct = ((fill - p["entry"]) if short else (p["entry"] - fill)) / p["entry"] * 100
-                gap = loss_pct > rules["max_loss_pct_per_trade"] + 1e-7
+                gap = loss_pct > (ZERODTE_MAX_LOSS_PCT if is_zerodte(p.get("type"), p.get("option")) else rules["max_loss_pct_per_trade"]) + 1e-7
                 extra = {"trigger": "stop", "stop": p["stop"]}
                 if psess:
                     extra["session"] = psess

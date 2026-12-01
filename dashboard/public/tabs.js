@@ -1,6 +1,6 @@
 // Page rail: hash routing (#desk #paper #analysis #research #usage #dev, plus aliases) and the current-page state.
 // The rail is a list of plain links, so Tab/Enter work natively; Up/Down/Home/End move between them too.
-const TABS = ['desk', 'paper', 'analysis', 'research', 'usage', 'dev'];
+const TABS = ['desk', 'paper', 'phil', 'philpm', 'analysis', 'research', 'usage', 'dev'];
 const ALIASES = { agents: 'desk', 'paper-desk': 'paper', stock: 'analysis', 'stock-analysis': 'analysis', chart: 'analysis', study: 'research', learn: 'research', notes: 'research' };
 const listeners = new Set();
 let current = null;

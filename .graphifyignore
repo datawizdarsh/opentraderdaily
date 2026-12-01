@@ -1,0 +1,5 @@
+# Keep the code graph small: third-party bundles and generated/runtime files add nodes but no project knowledge.
+dashboard/public/vendor/
+models/
+docs/**/*.png
+*.min.js
